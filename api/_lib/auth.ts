@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { headerValue, ServerlessReq } from './http';
+import { headerValue, ServerlessReq } from './http.js';
 
 // Initial fallback credentials (active ONLY when no DB record AND no ADMIN_PASSWORD env exist)
 // Salted PBKDF2-SHA256 digest matching the initial setup admin / 7782 (no plaintext password literal)

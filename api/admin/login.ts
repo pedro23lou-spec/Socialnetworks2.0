@@ -11,8 +11,8 @@ import {
   safeUtf8Equal,
   verifyInitialFallbackCredentials,
   verifyStoredPassword,
-} from '../_lib/auth';
-import { dbGetAdminCredentials } from '../_lib/db';
+} from '../_lib/auth.js';
+import { dbGetAdminCredentials, getActiveStorageDriver, StorageDriver, StoredAdminCredRow } from '../_lib/db.js';
 import {
   formatServerError,
   getQueryParam,
@@ -20,7 +20,7 @@ import {
   sendJson,
   ServerlessReq,
   ServerlessRes,
-} from '../_lib/http';
+} from '../_lib/http.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {
@@ -84,17 +84,33 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       });
     }
 
-    // 2. Persisted DB credentials (invalidates initial fallback once saved)
-    const { credential, driver, dbConnected, dbWarning } = await dbGetAdminCredentials();
+    // 2. Persisted DB credentials (never crashes if DB is still initializing)
+    let credential: StoredAdminCredRow | null = null;
+    let driver: StorageDriver = getActiveStorageDriver();
+    let dbConnected = false;
+    let dbWarning: string | undefined;
+
+    try {
+      const dbResult = await dbGetAdminCredentials();
+      credential = dbResult.credential;
+      driver = dbResult.driver;
+      dbConnected = dbResult.dbConnected;
+      dbWarning = dbResult.dbWarning;
+    } catch (dbErr: unknown) {
+      dbConnected = false;
+      dbWarning = `Banco de dados ainda inicializando: ${formatServerError(dbErr, 'operando com fallback inicial')}`;
+    }
+
     if (credential) {
-      const okUser = safeUtf8Equal(username, credential.username);
+      const storedUsername = normalizeAdminUsername(credential.username);
+      const okUser = safeUtf8Equal(username, storedUsername);
       const okPass = verifyStoredPassword(password, credential);
       if (okUser && okPass) {
         clearFailedLogins(clientIp);
         return sendJson(res, 200, {
           success: true,
-          username: credential.username,
-          token: issueAdminToken(credential.username),
+          username: storedUsername,
+          token: issueAdminToken(storedUsername),
           storageDriver: driver,
           dbConnected,
           ...(dbWarning ? { dbWarning } : {}),

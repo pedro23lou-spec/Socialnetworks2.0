@@ -1,5 +1,5 @@
-import { isRequestAuthenticatedAdmin } from './_lib/auth';
-import { dbGetSettings, dbSaveSettings } from './_lib/db';
+import { isRequestAuthenticatedAdmin } from './_lib/auth.js';
+import { dbGetSettings, dbSaveSettings } from './_lib/db.js';
 import {
   formatServerError,
   getQueryParam,
@@ -11,7 +11,7 @@ import {
   ServerlessReq,
   ServerlessRes,
   validatePublicHttpsUrl,
-} from './_lib/http';
+} from './_lib/http.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {

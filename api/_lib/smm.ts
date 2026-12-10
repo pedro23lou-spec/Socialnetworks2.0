@@ -8,14 +8,14 @@ import {
   OrderRecord,
   StorageDriver,
   toLegacySmmStatus,
-} from './db';
+} from './db.js';
 import {
   DEFAULT_UPMIDIAS_API_URL,
   formatInstagramTargetLink,
   formatServerError,
   sanitizeSnippet,
   validatePublicHttpsUrl,
-} from './http';
+} from './http.js';
 
 export interface SmmOverrides {
   apiUrl?: string;

@@ -1,7 +1,7 @@
-import { isRequestAuthenticatedAdmin } from '../_lib/auth';
-import { dbGetOrderById, dbPatchOrder, getActiveStorageDriver } from '../_lib/db';
-import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../_lib/http';
-import { sendSingleOrderToUpMidias } from '../_lib/smm';
+import { isRequestAuthenticatedAdmin } from '../_lib/auth.js';
+import { dbGetOrderById, dbPatchOrder, getActiveStorageDriver } from '../_lib/db.js';
+import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../_lib/http.js';
+import { sendSingleOrderToUpMidias } from '../_lib/smm.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {

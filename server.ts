@@ -5,19 +5,19 @@ import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 
 // Single source of truth: mount the exact same Vercel Serverless Functions in local Express dev/prod
-import smmBalanceHandler from './api/smm/balance';
-import smmOrderHandler from './api/smm/order';
-import smmStatusHandler from './api/smm/status';
-import checkoutCreateHandler from './api/checkout/create';
-import ordersIndexHandler from './api/orders/index';
-import orderByIdHandler from './api/orders/[id]';
-import orderApproveHandler from './api/orders/approve';
-import orderStatusHandler from './api/orders/status';
-import infinitePayWebhookHandler from './api/webhook/infinitepay';
-import settingsHandler from './api/settings';
-import adminLoginHandler from './api/admin/login';
-import adminCredentialsHandler from './api/admin/credentials';
-import { formatServerError, ServerlessReq, ServerlessRes } from './api/_lib/http';
+import smmBalanceHandler from './api/smm/balance.js';
+import smmOrderHandler from './api/smm/order.js';
+import smmStatusHandler from './api/smm/status.js';
+import checkoutCreateHandler from './api/checkout/create.js';
+import ordersIndexHandler from './api/orders/index.js';
+import orderByIdHandler from './api/orders/[id].js';
+import orderApproveHandler from './api/orders/approve.js';
+import orderStatusHandler from './api/orders/status.js';
+import infinitePayWebhookHandler from './api/webhook/infinitepay.js';
+import settingsHandler from './api/settings.js';
+import adminLoginHandler from './api/admin/login.js';
+import adminCredentialsHandler from './api/admin/credentials.js';
+import { formatServerError, ServerlessReq, ServerlessRes } from './api/_lib/http.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

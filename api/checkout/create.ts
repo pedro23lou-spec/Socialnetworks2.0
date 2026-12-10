@@ -1,4 +1,4 @@
-import { dbGetSettings, dbPatchOrder, dbUpsertOrder } from '../_lib/db';
+import { dbGetSettings, dbPatchOrder, dbUpsertOrder } from '../_lib/db.js';
 import {
   formatInstagramTargetLink,
   formatServerError,
@@ -12,7 +12,7 @@ import {
   sendJson,
   ServerlessReq,
   ServerlessRes,
-} from '../_lib/http';
+} from '../_lib/http.js';
 
 const INFINITEPAY_CHECKOUT_ENDPOINTS = [
   'https://api.checkout.infinitepay.io/links',

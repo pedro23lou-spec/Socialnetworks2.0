@@ -11,7 +11,7 @@ import {
   sanitizeInfinitePayHandle,
   sanitizeInfinitePayKey,
   sanitizeWhatsappNumber,
-} from './http';
+} from './http.js';
 
 export type CanonicalPaymentStatus = 'pending' | 'approved' | 'failed';
 export type CanonicalSmmStatus =
@@ -334,17 +334,22 @@ function getPgPool(): Pool | null {
   const connStr = getPostgresConnectionString();
   if (!connStr) return null;
   if (!globalForDb.__snPgPool) {
-    const isLocalHost =
-      connStr.includes('localhost') ||
-      connStr.includes('127.0.0.1') ||
-      connStr.includes('sslmode=disable');
-    globalForDb.__snPgPool = new Pool({
-      connectionString: connStr,
-      max: 5,
-      idleTimeoutMillis: 15_000,
-      connectionTimeoutMillis: 8_000,
-      ssl: isLocalHost ? false : { rejectUnauthorized: false },
-    });
+    try {
+      const isLocalHost =
+        connStr.includes('localhost') ||
+        connStr.includes('127.0.0.1') ||
+        connStr.includes('sslmode=disable');
+      globalForDb.__snPgPool = new Pool({
+        connectionString: connStr,
+        max: 5,
+        idleTimeoutMillis: 15_000,
+        connectionTimeoutMillis: 8_000,
+        ssl: isLocalHost ? false : { rejectUnauthorized: false },
+      });
+    } catch (err) {
+      console.warn('[Storage] Invalid Postgres config, falling back:', formatServerError(err));
+      return null;
+    }
   }
   return globalForDb.__snPgPool;
 }
@@ -426,9 +431,14 @@ function getSupabaseServerClient(): SupabaseClient | null {
   const cfg = getSupabaseServerConfig();
   if (!cfg) return null;
   if (!globalForDb.__snSupabaseClient) {
-    globalForDb.__snSupabaseClient = createClient(cfg.url, cfg.key, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    try {
+      globalForDb.__snSupabaseClient = createClient(cfg.url, cfg.key, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+    } catch (err) {
+      console.warn('[Storage] Invalid Supabase config, falling back:', formatServerError(err));
+      return null;
+    }
   }
   return globalForDb.__snSupabaseClient;
 }
