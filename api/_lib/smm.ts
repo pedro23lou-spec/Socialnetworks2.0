@@ -1,0 +1,517 @@
+import {
+  CanonicalSmmStatus,
+  dbGetOrderById,
+  dbGetSettings,
+  dbPatchOrder,
+  dbSaveSettings,
+  dbUpsertOrder,
+  OrderRecord,
+  StorageDriver,
+  toLegacySmmStatus,
+} from './db';
+import {
+  DEFAULT_UPMIDIAS_API_URL,
+  formatInstagramTargetLink,
+  formatServerError,
+  sanitizeSnippet,
+  validatePublicHttpsUrl,
+} from './http';
+
+export interface SmmOverrides {
+  apiUrl?: string;
+  apiKey?: string;
+  enabled?: boolean;
+}
+
+export function mapProviderStatusToCanonical(rawStatus?: string): CanonicalSmmStatus {
+  if (!rawStatus) return 'pending';
+  const s = rawStatus.trim().toLowerCase();
+  if (
+    s.includes('completed') ||
+    s.includes('concluido') ||
+    s.includes('concluído') ||
+    s.includes('finished') ||
+    s.includes('success')
+  ) {
+    return 'completed';
+  }
+  if (
+    s.includes('progress') ||
+    s.includes('processing') ||
+    s.includes('active') ||
+    s.includes('progresso')
+  ) {
+    return 'in_progress';
+  }
+  if (s.includes('cancel') || s.includes('refund') || s.includes('reembolsado')) {
+    return 'canceled';
+  }
+  if (s.includes('partial') || s.includes('parcial')) {
+    return 'partial';
+  }
+  if (s.includes('pending') || s.includes('pendente') || s.includes('queue') || s.includes('waiting')) {
+    return 'pending';
+  }
+  if (s.includes('fail') || s.includes('error') || s.includes('erro')) {
+    return 'failed';
+  }
+  return 'in_progress';
+}
+
+export async function resolveSmmCredentials(overrides?: SmmOverrides): Promise<{
+  apiUrl: string | null;
+  apiKey: string;
+  enabled: boolean;
+}> {
+  const { settings } = await dbGetSettings();
+  const rawUrl =
+    String(overrides?.apiUrl || '').trim() ||
+    String(settings.smm.apiUrl || '').trim() ||
+    String(process.env.UPMIDIAS_API_URL || '').trim() ||
+    DEFAULT_UPMIDIAS_API_URL;
+
+  const apiKey = (
+    String(overrides?.apiKey || '').trim() ||
+    String(settings.smm.apiKey || '').trim() ||
+    String(process.env.UPMIDIAS_API_KEY || '').trim()
+  ).slice(0, 256);
+
+  const enabled =
+    overrides?.enabled !== undefined ? Boolean(overrides.enabled) : settings.smm.enabled !== false;
+
+  return {
+    apiUrl: validatePublicHttpsUrl(rawUrl),
+    apiKey,
+    enabled,
+  };
+}
+
+async function postSmmForm(
+  apiUrl: string,
+  params: Record<string, string>,
+  timeoutMs = 12_000
+): Promise<{
+  ok: boolean;
+  httpStatus: number;
+  data: any;
+  rawSnippet: string;
+  error?: string;
+}> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const formData = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      formData.append(k, v);
+    }
+
+    const res = await fetch(apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': 'SocialNetworksUpMidias/2.0',
+        Accept: 'application/json, text/plain, */*',
+      },
+      body: formData.toString(),
+      signal: controller.signal,
+    });
+
+    const rawText = await res.text();
+    let data: any = null;
+    try {
+      data = rawText.trim() ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+
+    const rawSnippet = sanitizeSnippet(rawText, 160) || res.statusText || 'resposta vazia';
+
+    if (!data || typeof data !== 'object') {
+      return {
+        ok: false,
+        httpStatus: res.status,
+        data: null,
+        rawSnippet,
+        error: `Up Mídias retornou resposta não-JSON (HTTP ${res.status}): "${rawSnippet}"`,
+      };
+    }
+
+    return {
+      ok: res.ok,
+      httpStatus: res.status,
+      data,
+      rawSnippet,
+    };
+  } catch (err: any) {
+    const isTimeout = err?.name === 'AbortError';
+    return {
+      ok: false,
+      httpStatus: 504,
+      data: null,
+      rawSnippet: '',
+      error: isTimeout
+        ? 'Tempo limite excedido ao comunicar com a Up Mídias (timeout 12s).'
+        : `Falha de comunicação com a Up Mídias: ${String(err?.message || 'erro de rede').slice(0, 200)}`,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function fetchUpMidiasBalance(overrides?: SmmOverrides): Promise<{
+  success: boolean;
+  balance?: string;
+  currency?: string;
+  error?: string;
+  httpStatus?: number;
+}> {
+  const creds = await resolveSmmCredentials(overrides);
+
+  if (!creds.apiKey) {
+    return {
+      success: false,
+      httpStatus: 400,
+      error: 'Chave API da Up Mídias não configurada. Salve a chave em Configurações ou na variável UPMIDIAS_API_KEY.',
+    };
+  }
+
+  if (!creds.apiUrl) {
+    return {
+      success: false,
+      httpStatus: 400,
+      error: 'URL da API Up Mídias inválida. Informe um endereço HTTPS público válido (ex: https://upmidiass.net/api/v2).',
+    };
+  }
+
+  const upstream = await postSmmForm(creds.apiUrl, {
+    key: creds.apiKey,
+    action: 'balance',
+  });
+
+  if (upstream.error || !upstream.data) {
+    return {
+      success: false,
+      httpStatus: 502,
+      error: upstream.error || 'Falha ao ler saldo da Up Mídias.',
+    };
+  }
+
+  if (upstream.data.error) {
+    return {
+      success: false,
+      httpStatus: 400,
+      error: formatServerError(upstream.data.error, 'Erro retornado pela Up Mídias.').slice(0, 300),
+    };
+  }
+
+  if (upstream.data.balance === undefined || upstream.data.balance === null) {
+    return {
+      success: false,
+      httpStatus: 502,
+      error: 'Resposta inesperada da Up Mídias ao consultar saldo (campo balance ausente).',
+    };
+  }
+
+  const balance = String(upstream.data.balance).trim();
+  const currency = String(upstream.data.currency || 'BRL').trim().toUpperCase().slice(0, 12);
+
+  // Persist refreshed balance snapshot in DB best-effort
+  try {
+    await dbSaveSettings({
+      smm: { balance, currency, lastTestedAt: Date.now() },
+    });
+  } catch {
+    // ignore non-fatal cache update error
+  }
+
+  return { success: true, balance, currency };
+}
+
+export async function sendSingleOrderToUpMidias(params: {
+  service: string | number;
+  link: string;
+  quantity: number;
+  overrides?: SmmOverrides;
+}): Promise<{
+  success: boolean;
+  smmOrderId?: string;
+  error?: string;
+  raw?: any;
+  httpStatus: number;
+}> {
+  const creds = await resolveSmmCredentials(params.overrides);
+
+  if (!creds.apiKey) {
+    return {
+      success: false,
+      httpStatus: 400,
+      error:
+        'Chave API da Up Mídias não configurada. Adicione a chave em Configurações e clique em Reenviar.',
+      raw: { error: 'missing_api_key' },
+    };
+  }
+
+  if (!creds.apiUrl) {
+    return {
+      success: false,
+      httpStatus: 400,
+      error: 'URL da API Up Mídias inválida. Informe um endereço HTTPS público válido.',
+      raw: { error: 'invalid_api_url' },
+    };
+  }
+
+  const service = String(params.service || '').trim().slice(0, 32);
+  const formatted = formatInstagramTargetLink(params.link);
+  const targetLink = formatted.link;
+  const quantity = Math.round(Number(params.quantity || 0));
+
+  if (!service || !targetLink || !Number.isFinite(quantity) || quantity <= 0 || quantity > 10_000_000) {
+    return {
+      success: false,
+      httpStatus: 400,
+      error: 'Parâmetros inválidos para envio ao fornecedor (ID do serviço, @usuario/link e quantidade).',
+      raw: { error: 'incomplete_order_payload', service, quantity },
+    };
+  }
+
+  const upstream = await postSmmForm(creds.apiUrl, {
+    key: creds.apiKey,
+    action: 'add',
+    service,
+    link: targetLink,
+    quantity: String(quantity),
+  });
+
+  if (upstream.error || !upstream.data) {
+    return {
+      success: false,
+      httpStatus: 502,
+      error: upstream.error || 'Falha ao enviar ordem para a Up Mídias.',
+      raw: { httpStatus: upstream.httpStatus, snippet: upstream.rawSnippet },
+    };
+  }
+
+  if (!upstream.ok || upstream.data.error || !upstream.data.order) {
+    return {
+      success: false,
+      httpStatus: 400,
+      error: formatServerError(
+        upstream.data.error || upstream.data.message,
+        `Pedido recusado pela Up Mídias (HTTP ${upstream.httpStatus}).`
+      ).slice(0, 400),
+      raw: upstream.data,
+    };
+  }
+
+  return {
+    success: true,
+    httpStatus: 200,
+    smmOrderId: String(upstream.data.order).trim(),
+    raw: upstream.data,
+  };
+}
+
+export async function fetchUpMidiasOrderStatus(params: {
+  smmOrderId: string | number;
+  overrides?: SmmOverrides;
+}): Promise<{
+  success: boolean;
+  smmStatus?: CanonicalSmmStatus;
+  legacyStatus?: string;
+  rawStatus?: string;
+  startCount?: string | number;
+  remains?: string | number;
+  raw?: any;
+  error?: string;
+  httpStatus: number;
+}> {
+  const creds = await resolveSmmCredentials(params.overrides);
+  if (!creds.apiKey) {
+    return {
+      success: false,
+      httpStatus: 400,
+      error: 'Chave API da Up Mídias não configurada.',
+    };
+  }
+  if (!creds.apiUrl) {
+    return {
+      success: false,
+      httpStatus: 400,
+      error: 'URL da API Up Mídias inválida.',
+    };
+  }
+
+  const upstream = await postSmmForm(creds.apiUrl, {
+    key: creds.apiKey,
+    action: 'status',
+    order: String(params.smmOrderId).trim(),
+  });
+
+  if (upstream.error || !upstream.data) {
+    return {
+      success: false,
+      httpStatus: 502,
+      error: upstream.error || 'Falha ao consultar status na Up Mídias.',
+    };
+  }
+
+  if (upstream.data.error) {
+    return {
+      success: false,
+      httpStatus: 400,
+      error: formatServerError(upstream.data.error, 'Erro retornado pela Up Mídias.').slice(0, 300),
+    };
+  }
+
+  const rawStatus = String(upstream.data.status || '').trim();
+  const canonical = mapProviderStatusToCanonical(rawStatus);
+  return {
+    success: true,
+    httpStatus: 200,
+    smmStatus: canonical,
+    legacyStatus: toLegacySmmStatus(canonical),
+    rawStatus,
+    startCount: upstream.data.start_count,
+    remains: upstream.data.remains,
+    raw: upstream.data,
+  };
+}
+
+/**
+ * Canonical payment-approval + idempotent Up Mídias dispatch flow.
+ * 1. Persists `payment_status = "approved"` FIRST (never reverted on SMM error).
+ * 2. Prevents duplicate dispatch if `smm_order_id` already exists on the order.
+ * 3. Sends order to Up Mídias and persists either `smm_status = "sent"` + `smm_order_id`
+ *    or `smm_status = "failed"` + `smm_error`.
+ */
+export async function approveOrderAndDispatch(params: {
+  orderId: string;
+  pixEndToEndId?: string;
+  transactionId?: string;
+  serviceId?: string | number;
+  orderSnapshot?: Partial<OrderRecord>;
+  dispatchSmm?: boolean;
+  smmOverrides?: SmmOverrides;
+}): Promise<{
+  found: boolean;
+  order: OrderRecord | null;
+  driver: StorageDriver;
+  duplicatePrevented: boolean;
+  message: string;
+}> {
+  const cleanId = String(params.orderId || '').trim().slice(0, 80);
+  const lookup = await dbGetOrderById(cleanId);
+
+  let current = lookup.order;
+  let driver = lookup.driver;
+
+  if (!current && params.orderSnapshot && typeof params.orderSnapshot === 'object') {
+    const created = await dbUpsertOrder({
+      ...params.orderSnapshot,
+      id: cleanId,
+      payment_status: 'pending',
+    });
+    current = created.order;
+    driver = created.driver;
+  }
+
+  if (!current) {
+    return {
+      found: false,
+      order: null,
+      driver,
+      duplicatePrevented: false,
+      message: `Pedido #${cleanId} não encontrado no banco de dados.`,
+    };
+  }
+
+  const pixEndToEndId =
+    String(params.pixEndToEndId || '').trim().slice(0, 128) ||
+    current.pix_end_to_end_id ||
+    `E32658120${Date.now()}${Math.floor(1000 + Math.random() * 9000)}`;
+
+  const resolvedServiceId =
+    String(params.serviceId || current.service_id || params.orderSnapshot?.service_id || '').trim() ||
+    (current.pacote_categoria === 'seguidores' ? '101' : '102');
+
+  // STEP 1: Persist payment_status = "approved" immediately (financial truth)
+  const approvedSave = await dbPatchOrder(current.id, {
+    payment_status: 'approved',
+    status_pagamento: 'Aprovado',
+    pix_end_to_end_id: pixEndToEndId,
+    transaction_id: params.transactionId || current.transaction_id,
+    service_id: resolvedServiceId,
+  });
+  current = approvedSave.order || current;
+  driver = approvedSave.driver;
+
+  // STEP 2: Strict duplicate prevention — if smm_order_id already exists, DO NOT re-send
+  if (current.smm_order_id && String(current.smm_order_id).trim().length > 0) {
+    return {
+      found: true,
+      order: current,
+      driver,
+      duplicatePrevented: true,
+      message: `Pix já aprovado e ordem #${current.smm_order_id} já enviada na Up Mídias (duplicidade evitada).`,
+    };
+  }
+
+  const creds = await resolveSmmCredentials(params.smmOverrides);
+  const shouldDispatch = params.dispatchSmm !== false && creds.enabled;
+
+  if (!shouldDispatch) {
+    return {
+      found: true,
+      order: current,
+      driver,
+      duplicatePrevented: false,
+      message: 'Pix aprovado! Envio automático para Up Mídias está desativado (SMM Pendente).',
+    };
+  }
+
+  // STEP 3: Dispatch to Up Mídias — NEVER rollback payment_status on failure
+  const dispatch = await sendSingleOrderToUpMidias({
+    service: resolvedServiceId,
+    link: current.cliente_instagram,
+    quantity: current.quantidade,
+    overrides: params.smmOverrides,
+  });
+
+  if (dispatch.success && dispatch.smmOrderId) {
+    const sentSave = await dbPatchOrder(current.id, {
+      payment_status: 'approved',
+      smm_status: 'sent',
+      smm_order_id: dispatch.smmOrderId,
+      smm_order_status: 'In progress',
+      smm_error: '',
+      smm_response_log: JSON.stringify(dispatch.raw),
+    });
+    current = sentSave.order || current;
+    driver = sentSave.driver;
+    return {
+      found: true,
+      order: current,
+      driver,
+      duplicatePrevented: false,
+      message: `Pix aprovado e ordem #${dispatch.smmOrderId} enviada para a Up Mídias!`,
+    };
+  }
+
+  const failSave = await dbPatchOrder(current.id, {
+    payment_status: 'approved',
+    smm_status: 'failed',
+    smm_error: dispatch.error || 'Erro retornado pela Up Mídias.',
+    smm_response_log: dispatch.raw ? JSON.stringify(dispatch.raw) : undefined,
+  });
+  current = failSave.order || current;
+  driver = failSave.driver;
+
+  return {
+    found: true,
+    order: current,
+    driver,
+    duplicatePrevented: false,
+    message: `Pix aprovado! Porém houve falha no envio para a Up Mídias: ${current.smm_error}`,
+  };
+}

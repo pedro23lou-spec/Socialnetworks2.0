@@ -1,0 +1,185 @@
+import { isRequestAuthenticatedAdmin } from './_lib/auth';
+import { dbGetSettings, dbSaveSettings } from './_lib/db';
+import {
+  formatServerError,
+  getQueryParam,
+  parseBody,
+  sanitizeInfinitePayHandle,
+  sanitizeInfinitePayKey,
+  sanitizeWhatsappNumber,
+  sendJson,
+  ServerlessReq,
+  ServerlessRes,
+  validatePublicHttpsUrl,
+} from './_lib/http';
+
+export default async function handler(req: ServerlessReq, res: ServerlessRes) {
+  if (req.method === 'OPTIONS') {
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // GET /api/settings?scope=public returns ONLY non-secret storefront config (WhatsApp + InfinitePay handle)
+  if (req.method === 'GET') {
+    const scope = getQueryParam(req, 'scope').toLowerCase();
+
+    try {
+      const { settings, driver, dbConnected, dbWarning } = await dbGetSettings();
+
+      if (scope === 'public') {
+        return sendJson(res, 200, {
+          success: true,
+          whatsapp: {
+            number: settings.whatsapp.number,
+            message: settings.whatsapp.message,
+          },
+          infinitepay: {
+            handle: settings.infinitepay.handle,
+            merchantName: settings.infinitepay.merchantName,
+            enabled: settings.infinitepay.enabled,
+          },
+          storageDriver: driver,
+          dbConnected,
+          ...(dbWarning ? { dbWarning } : {}),
+        });
+      }
+
+      const auth = isRequestAuthenticatedAdmin(req);
+      if (!auth.authenticated) {
+        return sendJson(res, 401, {
+          success: false,
+          requiresReauth: true,
+          error: 'Autenticação de administrador necessária para ler configurações privadas.',
+        });
+      }
+
+      return sendJson(res, 200, {
+        success: true,
+        settings,
+        storageDriver: driver,
+        dbConnected,
+        ...(dbWarning ? { dbWarning } : {}),
+      });
+    } catch (err: unknown) {
+      return sendJson(res, 500, {
+        success: false,
+        error: `Erro ao carregar configurações no banco: ${formatServerError(err, 'falha inesperada')}`,
+      });
+    }
+  }
+
+  if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+    const auth = isRequestAuthenticatedAdmin(req);
+    if (!auth.authenticated) {
+      return sendJson(res, 401, {
+        success: false,
+        requiresReauth: true,
+        error: 'Sessão de administrador expirada. Faça login novamente em /adm para salvar configurações.',
+      });
+    }
+
+    try {
+      const body = parseBody(req.body);
+      const patch: Record<string, any> = {};
+
+      if (body.smm && typeof body.smm === 'object') {
+        const smmPatch: Record<string, any> = {};
+        if (body.smm.apiUrl !== undefined) {
+          const validUrl = validatePublicHttpsUrl(body.smm.apiUrl);
+          if (!validUrl) {
+            return sendJson(res, 400, {
+              success: false,
+              error: 'URL da API Up Mídias inválida. Informe um endereço HTTPS público válido.',
+            });
+          }
+          smmPatch.apiUrl = validUrl;
+        }
+        if (body.smm.apiKey !== undefined) {
+          smmPatch.apiKey = String(body.smm.apiKey || '').trim().slice(0, 256);
+        }
+        if (body.smm.enabled !== undefined) smmPatch.enabled = Boolean(body.smm.enabled);
+        if (body.smm.balance !== undefined) smmPatch.balance = String(body.smm.balance).slice(0, 40);
+        if (body.smm.currency !== undefined) {
+          smmPatch.currency = String(body.smm.currency).trim().toUpperCase().slice(0, 12);
+        }
+        if (body.smm.lastTestedAt !== undefined) {
+          smmPatch.lastTestedAt = Number(body.smm.lastTestedAt) || Date.now();
+        }
+        patch.smm = smmPatch;
+      }
+
+      if (body.infinitepay && typeof body.infinitepay === 'object') {
+        const inf = body.infinitepay;
+        const infPatch: Record<string, any> = {};
+        if (inf.merchantName !== undefined) {
+          infPatch.merchantName = String(inf.merchantName || 'Social Networks').trim().slice(0, 120);
+        }
+        if (inf.handle !== undefined) {
+          infPatch.handle = sanitizeInfinitePayHandle(inf.handle, 'socialnetworks');
+        }
+        if (inf.pixKey !== undefined) infPatch.pixKey = String(inf.pixKey || '').trim().slice(0, 120);
+        if (inf.pixKeyType !== undefined && ['cnpj', 'cpf', 'email', 'phone', 'random'].includes(inf.pixKeyType)) {
+          infPatch.pixKeyType = inf.pixKeyType;
+        }
+        if (inf.apiKey !== undefined) {
+          infPatch.apiKey = inf.apiKey === '' ? '' : sanitizeInfinitePayKey(inf.apiKey);
+        }
+        if (inf.webhookSecret !== undefined) {
+          infPatch.webhookSecret =
+            inf.webhookSecret === '' ? '' : sanitizeInfinitePayKey(inf.webhookSecret);
+        }
+        if (inf.paymentLinkUrl !== undefined) {
+          infPatch.paymentLinkUrl = String(inf.paymentLinkUrl || '').trim().slice(0, 300);
+        }
+        if (inf.checkoutMode !== undefined) {
+          infPatch.checkoutMode = inf.checkoutMode === 'modal_qr' ? 'modal_qr' : 'payment_link';
+        }
+        if (inf.autoVerifyEnabled !== undefined) {
+          infPatch.autoVerifyEnabled = Boolean(inf.autoVerifyEnabled);
+        }
+        if (inf.autoVerifySeconds !== undefined) {
+          infPatch.autoVerifySeconds = Math.min(120, Math.max(3, Number(inf.autoVerifySeconds) || 12));
+        }
+        if (inf.enabled !== undefined) infPatch.enabled = Boolean(inf.enabled);
+        patch.infinitepay = infPatch;
+      }
+
+      if (body.whatsapp && typeof body.whatsapp === 'object') {
+        const waPatch: Record<string, any> = {};
+        if (body.whatsapp.number !== undefined) {
+          const digits = String(body.whatsapp.number || '').replace(/\D/g, '');
+          if (digits.length < 10 || digits.length > 15) {
+            return sendJson(res, 400, {
+              success: false,
+              error: 'Número de WhatsApp inválido. Informe DDI + DDD + número (ex: 5541991945636).',
+            });
+          }
+          waPatch.number = sanitizeWhatsappNumber(digits);
+        }
+        if (body.whatsapp.message !== undefined) {
+          waPatch.message = String(body.whatsapp.message || '').trim().slice(0, 400);
+        }
+        patch.whatsapp = waPatch;
+      }
+
+      const { settings, driver, dbConnected, dbWarning } = await dbSaveSettings(patch);
+      return sendJson(res, 200, {
+        success: true,
+        settings,
+        storageDriver: driver,
+        dbConnected,
+        ...(dbWarning ? { dbWarning } : {}),
+        message: 'Configurações salvas com sucesso no banco de dados!',
+      });
+    } catch (err: unknown) {
+      return sendJson(res, 500, {
+        success: false,
+        error: `Erro ao salvar configurações no banco: ${formatServerError(err, 'falha inesperada')}`,
+      });
+    }
+  }
+
+  return sendJson(res, 405, {
+    success: false,
+    error: 'Método não permitido. Use GET, POST ou PUT.',
+  });
+}

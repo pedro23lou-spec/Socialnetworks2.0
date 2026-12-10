@@ -1,0 +1,6 @@
+{
+  "name": "Social Boost - Painel & Loja de Engajamento",
+  "description": "Painel de controle administrativo e loja de pacotes de seguidores, curtidas e visualizações com integração Up Mídias e Pix InfinitePay.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

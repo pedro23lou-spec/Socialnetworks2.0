@@ -1,0 +1,1268 @@
+import fs from 'fs';
+import path from 'path';
+import { Pool } from 'pg';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import {
+  DEFAULT_INFINITEPAY_HANDLE,
+  DEFAULT_UPMIDIAS_API_URL,
+  DEFAULT_WHATSAPP_MESSAGE,
+  DEFAULT_WHATSAPP_NUMBER,
+  formatServerError,
+  sanitizeInfinitePayHandle,
+  sanitizeInfinitePayKey,
+  sanitizeWhatsappNumber,
+} from './http';
+
+export type CanonicalPaymentStatus = 'pending' | 'approved' | 'failed';
+export type CanonicalSmmStatus =
+  | 'pending'
+  | 'sent'
+  | 'in_progress'
+  | 'completed'
+  | 'partial'
+  | 'canceled'
+  | 'failed';
+
+export type LegacyStatusPagamento = 'Pendente' | 'Aprovado' | 'Recusado';
+export type LegacyStatusSmm =
+  | 'Pendente'
+  | 'Enviado'
+  | 'Em progresso'
+  | 'Concluído'
+  | 'Parcial'
+  | 'Cancelado'
+  | 'Erro';
+
+export type StorageDriver = 'postgres' | 'supabase' | 'local' | 'ephemeral';
+
+export interface OrderRecord {
+  id: string;
+  chave_pedido: string;
+  cliente_whatsapp: string;
+  cliente_instagram: string;
+  pacote_id: string;
+  pacote_nome: string;
+  pacote_categoria: 'seguidores' | 'curtidas' | 'views';
+  quantidade: number;
+  valor: number;
+  service_id?: string;
+  // Canonical DB fields
+  payment_status: CanonicalPaymentStatus;
+  smm_status: CanonicalSmmStatus;
+  smm_order_id?: string;
+  smm_error?: string;
+  // Legacy / UI-compatible Portuguese fields (always kept in sync)
+  status_pagamento: LegacyStatusPagamento;
+  status_smm: LegacyStatusSmm;
+  order_id_fornecedor?: string;
+  mensagem_erro?: string;
+  // Provider telemetry & payment IDs
+  smm_order_status?: string;
+  smm_start_count?: string | number;
+  smm_remains?: string | number;
+  smm_last_checked?: string;
+  smm_response_log?: string;
+  pix_end_to_end_id?: string;
+  checkout_id?: string;
+  transaction_id?: string;
+  checkout_url?: string;
+  data_hora: string;
+  updated_at?: string;
+}
+
+export interface PersistedSettings {
+  smm: {
+    apiUrl: string;
+    apiKey: string;
+    enabled: boolean;
+    balance: string;
+    currency: string;
+    lastTestedAt?: number;
+  };
+  infinitepay: {
+    merchantName: string;
+    handle: string;
+    pixKey: string;
+    pixKeyType: 'cnpj' | 'cpf' | 'email' | 'phone' | 'random';
+    apiKey: string;
+    webhookSecret: string;
+    paymentLinkUrl: string;
+    checkoutMode: 'modal_qr' | 'payment_link';
+    autoVerifyEnabled: boolean;
+    autoVerifySeconds: number;
+    enabled: boolean;
+  };
+  whatsapp: {
+    number: string;
+    message: string;
+  };
+  updatedAt: string;
+}
+
+export interface StoredAdminCredRow {
+  username: string;
+  salt: string;
+  hash: string;
+  algorithm: 'scrypt' | 'PBKDF2-SHA256';
+  iterations?: number;
+  updatedAt: string;
+}
+
+// ==========================================
+// STATUS MAPPERS (Dual Format Sync)
+// ==========================================
+
+export function toCanonicalPaymentStatus(raw: unknown): CanonicalPaymentStatus {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'approved' || s === 'aprovado' || s === 'paid' || s === 'completed') {
+    return 'approved';
+  }
+  if (
+    s === 'failed' ||
+    s === 'recusado' ||
+    s === 'canceled' ||
+    s === 'cancelled' ||
+    s === 'refused' ||
+    s === 'expired'
+  ) {
+    return 'failed';
+  }
+  return 'pending';
+}
+
+export function toLegacyPaymentStatus(status: CanonicalPaymentStatus): LegacyStatusPagamento {
+  if (status === 'approved') return 'Aprovado';
+  if (status === 'failed') return 'Recusado';
+  return 'Pendente';
+}
+
+export function toCanonicalSmmStatus(raw: unknown): CanonicalSmmStatus {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'completed' || s === 'concluído' || s === 'concluido') return 'completed';
+  if (s === 'in_progress' || s === 'in progress' || s === 'em progresso' || s === 'processing') {
+    return 'in_progress';
+  }
+  if (s === 'sent' || s === 'enviado') return 'sent';
+  if (s === 'partial' || s === 'parcial') return 'partial';
+  if (s === 'canceled' || s === 'cancelled' || s === 'cancelado' || s === 'refunded') {
+    return 'canceled';
+  }
+  if (s === 'failed' || s === 'erro' || s === 'error') return 'failed';
+  return 'pending';
+}
+
+export function toLegacySmmStatus(status: CanonicalSmmStatus): LegacyStatusSmm {
+  switch (status) {
+    case 'completed':
+      return 'Concluído';
+    case 'in_progress':
+      return 'Em progresso';
+    case 'sent':
+      return 'Enviado';
+    case 'partial':
+      return 'Parcial';
+    case 'canceled':
+      return 'Cancelado';
+    case 'failed':
+      return 'Erro';
+    case 'pending':
+    default:
+      return 'Pendente';
+  }
+}
+
+export function normalizeOrderRecord(input: any): OrderRecord {
+  const id = String(input?.id || `INF-${Math.floor(100000 + Math.random() * 900000)}`)
+    .trim()
+    .slice(0, 80);
+
+  const paymentStatus = toCanonicalPaymentStatus(
+    input?.payment_status !== undefined ? input.payment_status : input?.status_pagamento
+  );
+  const smmStatus = toCanonicalSmmStatus(
+    input?.smm_status !== undefined ? input.smm_status : input?.status_smm
+  );
+
+  const rawSmmOrderId =
+    input?.smm_order_id !== undefined && input.smm_order_id !== null
+      ? input.smm_order_id
+      : input?.order_id_fornecedor;
+  const smmOrderId =
+    rawSmmOrderId !== undefined && rawSmmOrderId !== null && String(rawSmmOrderId).trim() !== ''
+      ? String(rawSmmOrderId).trim().slice(0, 80)
+      : undefined;
+
+  const rawError =
+    input?.smm_error !== undefined ? input.smm_error : input?.mensagem_erro;
+  const formattedRawError =
+    rawError !== undefined && rawError !== null && rawError !== ''
+      ? formatServerError(rawError, '')
+      : '';
+  const smmError =
+    formattedRawError.length > 0 ? formattedRawError.slice(0, 1000) : undefined;
+
+  const categoria =
+    input?.pacote_categoria === 'curtidas' || input?.pacote_categoria === 'views'
+      ? input.pacote_categoria
+      : 'seguidores';
+
+  const serviceIdRaw = input?.service_id ?? input?.serviceId;
+  const serviceId =
+    serviceIdRaw !== undefined && serviceIdRaw !== null && String(serviceIdRaw).trim() !== ''
+      ? String(serviceIdRaw).trim().slice(0, 32)
+      : undefined;
+
+  const record: OrderRecord = {
+    id,
+    chave_pedido: String(input?.chave_pedido || `KEY-${id}-AUTO`).trim().slice(0, 128),
+    cliente_whatsapp: String(input?.cliente_whatsapp || 'Não informado').trim().slice(0, 48),
+    cliente_instagram: String(input?.cliente_instagram || '@cliente').trim().slice(0, 500),
+    pacote_id: String(input?.pacote_id || 'pkg-default').trim().slice(0, 64),
+    pacote_nome: String(input?.pacote_nome || 'Pacote de Engajamento').trim().slice(0, 200),
+    pacote_categoria: categoria,
+    quantidade: Math.max(0, Math.round(Number(input?.quantidade) || 0)),
+    valor: Math.max(0, Number((Number(input?.valor) || 0).toFixed(2))),
+    service_id: serviceId,
+    payment_status: paymentStatus,
+    smm_status: smmStatus,
+    smm_order_id: smmOrderId,
+    smm_error: smmError,
+    status_pagamento: toLegacyPaymentStatus(paymentStatus),
+    status_smm: toLegacySmmStatus(smmStatus),
+    order_id_fornecedor: smmOrderId,
+    mensagem_erro: smmError,
+    smm_order_status: input?.smm_order_status ? String(input.smm_order_status).slice(0, 64) : undefined,
+    smm_start_count:
+      input?.smm_start_count !== undefined && input?.smm_start_count !== null && input?.smm_start_count !== ''
+        ? input.smm_start_count
+        : undefined,
+    smm_remains:
+      input?.smm_remains !== undefined && input?.smm_remains !== null && input?.smm_remains !== ''
+        ? input.smm_remains
+        : undefined,
+    smm_last_checked: input?.smm_last_checked ? String(input.smm_last_checked).slice(0, 64) : undefined,
+    smm_response_log: input?.smm_response_log ? String(input.smm_response_log).slice(0, 4000) : undefined,
+    pix_end_to_end_id: input?.pix_end_to_end_id ? String(input.pix_end_to_end_id).slice(0, 128) : undefined,
+    checkout_id: input?.checkout_id ? String(input.checkout_id).slice(0, 128) : undefined,
+    transaction_id: input?.transaction_id ? String(input.transaction_id).slice(0, 128) : undefined,
+    checkout_url: input?.checkout_url ? String(input.checkout_url).slice(0, 2048) : undefined,
+    data_hora: String(input?.data_hora || new Date().toLocaleString('pt-BR')).slice(0, 64),
+    updated_at: String(input?.updated_at || new Date().toISOString()),
+  };
+
+  return record;
+}
+
+export function getDefaultSettings(): PersistedSettings {
+  return {
+    smm: {
+      apiUrl: String(process.env.UPMIDIAS_API_URL || DEFAULT_UPMIDIAS_API_URL).trim() || DEFAULT_UPMIDIAS_API_URL,
+      apiKey: String(process.env.UPMIDIAS_API_KEY || '').trim(),
+      enabled: true,
+      balance: '0.00',
+      currency: 'BRL',
+    },
+    infinitepay: {
+      merchantName: 'Social Networks',
+      handle: sanitizeInfinitePayHandle(process.env.INFINITEPAY_HANDLE, DEFAULT_INFINITEPAY_HANDLE),
+      pixKey: '45.123.456/0001-90',
+      pixKeyType: 'cnpj',
+      apiKey: sanitizeInfinitePayKey(process.env.INFINITEPAY_API_KEY || ''),
+      webhookSecret: sanitizeInfinitePayKey(process.env.INFINITEPAY_WEBHOOK_SECRET || ''),
+      paymentLinkUrl: '',
+      checkoutMode: 'payment_link',
+      autoVerifyEnabled: true,
+      autoVerifySeconds: 12,
+      enabled: true,
+    },
+    whatsapp: {
+      number: sanitizeWhatsappNumber(process.env.WHATSAPP_SUPPORT_NUMBER, DEFAULT_WHATSAPP_NUMBER),
+      message:
+        String(process.env.WHATSAPP_SUPPORT_MESSAGE || DEFAULT_WHATSAPP_MESSAGE).trim() ||
+        DEFAULT_WHATSAPP_MESSAGE,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+// ==========================================
+// DRIVER DETECTION & CONNECTION POOLING
+// ==========================================
+
+function getPostgresConnectionString(): string {
+  return String(
+    process.env.POSTGRES_URL ||
+      process.env.DATABASE_URL ||
+      process.env.POSTGRES_PRISMA_URL ||
+      process.env.POSTGRES_URL_NON_POOLING ||
+      process.env.NEON_DATABASE_URL ||
+      ''
+  ).trim();
+}
+
+function getSupabaseServerConfig(): { url: string; key: string } | null {
+  const url = String(
+    process.env.SUPABASE_URL ||
+      process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL ||
+      ''
+  ).trim();
+  const key = String(
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      ''
+  ).trim();
+  if (!url || !key) return null;
+  return { url, key };
+}
+
+export function getActiveStorageDriver(): StorageDriver {
+  if (getPostgresConnectionString()) return 'postgres';
+  if (getSupabaseServerConfig()) return 'supabase';
+  return process.env.VERCEL ? 'ephemeral' : 'local';
+}
+
+const globalForDb = globalThis as unknown as {
+  __snPgPool?: Pool;
+  __snPgSchemaReady?: Promise<void>;
+  __snSupabaseClient?: SupabaseClient;
+};
+
+function getPgPool(): Pool | null {
+  const connStr = getPostgresConnectionString();
+  if (!connStr) return null;
+  if (!globalForDb.__snPgPool) {
+    const isLocalHost =
+      connStr.includes('localhost') ||
+      connStr.includes('127.0.0.1') ||
+      connStr.includes('sslmode=disable');
+    globalForDb.__snPgPool = new Pool({
+      connectionString: connStr,
+      max: 5,
+      idleTimeoutMillis: 15_000,
+      connectionTimeoutMillis: 8_000,
+      ssl: isLocalHost ? false : { rejectUnauthorized: false },
+    });
+  }
+  return globalForDb.__snPgPool;
+}
+
+async function ensurePgSchema(pool: Pool): Promise<void> {
+  if (!globalForDb.__snPgSchemaReady) {
+    globalForDb.__snPgSchemaReady = (async () => {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS orders (
+          id VARCHAR(80) PRIMARY KEY,
+          chave_pedido VARCHAR(128) NOT NULL,
+          cliente_whatsapp VARCHAR(48) NOT NULL DEFAULT 'Não informado',
+          cliente_instagram TEXT NOT NULL,
+          pacote_id VARCHAR(64) NOT NULL DEFAULT 'pkg-default',
+          pacote_nome VARCHAR(200) NOT NULL,
+          pacote_categoria VARCHAR(32) NOT NULL DEFAULT 'seguidores',
+          quantidade INTEGER NOT NULL DEFAULT 0,
+          valor NUMERIC(10, 2) NOT NULL DEFAULT 0,
+          service_id VARCHAR(32),
+          payment_status VARCHAR(24) NOT NULL DEFAULT 'pending',
+          smm_status VARCHAR(24) NOT NULL DEFAULT 'pending',
+          smm_order_id VARCHAR(80),
+          smm_order_status VARCHAR(64),
+          smm_start_count VARCHAR(64),
+          smm_remains VARCHAR(64),
+          smm_last_checked VARCHAR(64),
+          smm_error TEXT,
+          smm_response_log TEXT,
+          pix_end_to_end_id VARCHAR(128),
+          checkout_id VARCHAR(128),
+          transaction_id VARCHAR(128),
+          checkout_url TEXT,
+          data_hora VARCHAR(64) NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders (created_at DESC);
+      `);
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS idx_orders_statuses ON orders (payment_status, smm_status);
+      `);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS app_settings (
+          id VARCHAR(32) PRIMARY KEY DEFAULT 'primary',
+          smm_api_url VARCHAR(300) NOT NULL DEFAULT 'https://upmidiass.net/api/v2',
+          smm_api_key TEXT NOT NULL DEFAULT '',
+          smm_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+          smm_balance VARCHAR(40) NOT NULL DEFAULT '0.00',
+          smm_currency VARCHAR(12) NOT NULL DEFAULT 'BRL',
+          smm_last_tested_at BIGINT,
+          infinitepay_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+          whatsapp_number VARCHAR(24) NOT NULL DEFAULT '5541991945636',
+          whatsapp_message TEXT NOT NULL DEFAULT 'Olá! Vim pelo site Social Networks e preciso de suporte.',
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS admin_credentials (
+          id VARCHAR(32) PRIMARY KEY DEFAULT 'primary',
+          username VARCHAR(64) NOT NULL,
+          password_salt VARCHAR(128) NOT NULL,
+          password_hash VARCHAR(256) NOT NULL,
+          algorithm VARCHAR(32) NOT NULL DEFAULT 'scrypt',
+          iterations INTEGER,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+    })().catch((err) => {
+      globalForDb.__snPgSchemaReady = undefined;
+      throw err;
+    });
+  }
+  await globalForDb.__snPgSchemaReady;
+}
+
+function getSupabaseServerClient(): SupabaseClient | null {
+  const cfg = getSupabaseServerConfig();
+  if (!cfg) return null;
+  if (!globalForDb.__snSupabaseClient) {
+    globalForDb.__snSupabaseClient = createClient(cfg.url, cfg.key, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+  return globalForDb.__snSupabaseClient;
+}
+
+// ==========================================
+// LOCAL / EPHEMERAL JSON FALLBACK HELPERS
+// ==========================================
+
+function resolveJsonFilePath(filename: string): string {
+  const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
+  const safeName = path.basename(filename);
+  const fullPath = path.resolve(baseDir, safeName);
+  const normalizedBase = path.resolve(baseDir);
+  if (!fullPath.startsWith(normalizedBase + path.sep) && fullPath !== normalizedBase) {
+    throw new Error('Invalid storage file path');
+  }
+  return fullPath;
+}
+
+function readLocalJson<T>(filename: string, fallback: T): T {
+  try {
+    const filePath = resolveJsonFilePath(filename);
+    if (!fs.existsSync(filePath)) return fallback;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    if (!raw.trim()) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocalJson(filename: string, data: unknown): void {
+  try {
+    const filePath = resolveJsonFilePath(filename);
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+  } catch (err) {
+    console.warn(`[Storage] Could not write ${filename}:`, (err as Error)?.message);
+  }
+}
+
+const ORDERS_FILE = 'orders_storage.json';
+const SETTINGS_FILE = 'settings_storage.json';
+const ADMIN_CRED_FILE = 'admin_credentials.json';
+
+// ==========================================
+// ORDERS CRUD
+// ==========================================
+
+const NO_EXTERNAL_DB_WARNING =
+  'Banco de dados externo ainda não conectado. Operando com fallback inicial.';
+
+export async function dbListOrders(): Promise<{
+  orders: OrderRecord[];
+  driver: StorageDriver;
+  dbConnected: boolean;
+  dbWarning?: string;
+}> {
+  let dbWarning: string | undefined;
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      await ensurePgSchema(pool);
+      const result = await pool.query(
+        `SELECT * FROM orders ORDER BY created_at DESC LIMIT 500`
+      );
+      return {
+        orders: result.rows.map(normalizeOrderRecord),
+        driver: 'postgres',
+        dbConnected: true,
+      };
+    } catch (err) {
+      dbWarning = `PostgreSQL indisponível: ${formatServerError(err, 'erro de conexão')}`;
+      console.warn('[Storage] Postgres dbListOrders fallback:', dbWarning);
+    }
+  }
+
+  const sb = getSupabaseServerClient();
+  if (sb) {
+    try {
+      const { data, error } = await sb
+        .from('pedidos')
+        .select('*')
+        .order('data_hora', { ascending: false })
+        .limit(500);
+      if (!error && Array.isArray(data)) {
+        return { orders: data.map(normalizeOrderRecord), driver: 'supabase', dbConnected: true };
+      }
+      if (error) {
+        dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(error, 'tabela pedidos não pronta')}`;
+      }
+    } catch (err) {
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(err, 'erro de conexão')}`;
+    }
+  }
+
+  const local = readLocalJson<any[]>(ORDERS_FILE, []);
+  return {
+    orders: Array.isArray(local) ? local.map(normalizeOrderRecord) : [],
+    driver: process.env.VERCEL ? 'ephemeral' : 'local',
+    dbConnected: false,
+    dbWarning: dbWarning || NO_EXTERNAL_DB_WARNING,
+  };
+}
+
+export async function dbGetOrderById(
+  identifier: string
+): Promise<{
+  order: OrderRecord | null;
+  driver: StorageDriver;
+  dbConnected: boolean;
+  dbWarning?: string;
+}> {
+  const cleanId = String(identifier || '').trim().slice(0, 128);
+  const activeDriver = getActiveStorageDriver();
+  if (!cleanId) {
+    return {
+      order: null,
+      driver: activeDriver,
+      dbConnected: activeDriver === 'postgres' || activeDriver === 'supabase',
+    };
+  }
+
+  let dbWarning: string | undefined;
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      await ensurePgSchema(pool);
+      const result = await pool.query(
+        `SELECT * FROM orders
+         WHERE id = $1 OR chave_pedido = $1 OR checkout_id = $1 OR transaction_id = $1
+         LIMIT 1`,
+        [cleanId]
+      );
+      return {
+        order: result.rows[0] ? normalizeOrderRecord(result.rows[0]) : null,
+        driver: 'postgres',
+        dbConnected: true,
+      };
+    } catch (err) {
+      dbWarning = `PostgreSQL indisponível: ${formatServerError(err, 'erro de conexão')}`;
+      console.warn('[Storage] Postgres dbGetOrderById fallback:', dbWarning);
+    }
+  }
+
+  const sb = getSupabaseServerClient();
+  if (sb) {
+    try {
+      const { data, error } = await sb
+        .from('pedidos')
+        .select('*')
+        .or(`id.eq.${cleanId},chave_pedido.eq.${cleanId}`)
+        .limit(1)
+        .maybeSingle();
+      if (!error) {
+        return {
+          order: data ? normalizeOrderRecord(data) : null,
+          driver: 'supabase',
+          dbConnected: true,
+        };
+      }
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(error, 'erro na consulta')}`;
+    } catch (err) {
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(err, 'erro de conexão')}`;
+    }
+  }
+
+  const local = readLocalJson<any[]>(ORDERS_FILE, []);
+  const found = Array.isArray(local)
+    ? local.find(
+        (p) =>
+          p?.id === cleanId ||
+          p?.chave_pedido === cleanId ||
+          p?.checkout_id === cleanId ||
+          p?.transaction_id === cleanId
+      )
+    : null;
+  return {
+    order: found ? normalizeOrderRecord(found) : null,
+    driver: process.env.VERCEL ? 'ephemeral' : 'local',
+    dbConnected: false,
+    dbWarning: dbWarning || NO_EXTERNAL_DB_WARNING,
+  };
+}
+
+export async function dbUpsertOrder(
+  input: Partial<OrderRecord> & { id: string }
+): Promise<{
+  order: OrderRecord;
+  driver: StorageDriver;
+  dbConnected: boolean;
+  dbWarning?: string;
+}> {
+  const existingRes = await dbGetOrderById(input.id);
+  const merged = normalizeOrderRecord({
+    ...(existingRes.order || {}),
+    ...input,
+    id: input.id,
+    updated_at: new Date().toISOString(),
+  });
+
+  // Never downgrade an already-approved payment back to pending
+  if (existingRes.order?.payment_status === 'approved' && input.payment_status === undefined && input.status_pagamento === undefined) {
+    merged.payment_status = 'approved';
+    merged.status_pagamento = 'Aprovado';
+  }
+
+  let dbWarning = existingRes.dbWarning;
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      await ensurePgSchema(pool);
+      await pool.query(
+        `INSERT INTO orders (
+           id, chave_pedido, cliente_whatsapp, cliente_instagram,
+           pacote_id, pacote_nome, pacote_categoria, quantidade, valor, service_id,
+           payment_status, smm_status, smm_order_id, smm_order_status,
+           smm_start_count, smm_remains, smm_last_checked, smm_error, smm_response_log,
+           pix_end_to_end_id, checkout_id, transaction_id, checkout_url,
+           data_hora, updated_at
+         ) VALUES (
+           $1, $2, $3, $4,
+           $5, $6, $7, $8, $9, $10,
+           $11, $12, $13, $14,
+           $15, $16, $17, $18, $19,
+           $20, $21, $22, $23,
+           $24, NOW()
+         )
+         ON CONFLICT (id) DO UPDATE SET
+           chave_pedido = EXCLUDED.chave_pedido,
+           cliente_whatsapp = EXCLUDED.cliente_whatsapp,
+           cliente_instagram = EXCLUDED.cliente_instagram,
+           pacote_id = EXCLUDED.pacote_id,
+           pacote_nome = EXCLUDED.pacote_nome,
+           pacote_categoria = EXCLUDED.pacote_categoria,
+           quantidade = EXCLUDED.quantidade,
+           valor = EXCLUDED.valor,
+           service_id = COALESCE(EXCLUDED.service_id, orders.service_id),
+           payment_status = CASE
+             WHEN orders.payment_status = 'approved' THEN 'approved'
+             ELSE EXCLUDED.payment_status
+           END,
+           smm_status = EXCLUDED.smm_status,
+           smm_order_id = COALESCE(EXCLUDED.smm_order_id, orders.smm_order_id),
+           smm_order_status = COALESCE(EXCLUDED.smm_order_status, orders.smm_order_status),
+           smm_start_count = COALESCE(EXCLUDED.smm_start_count, orders.smm_start_count),
+           smm_remains = COALESCE(EXCLUDED.smm_remains, orders.smm_remains),
+           smm_last_checked = COALESCE(EXCLUDED.smm_last_checked, orders.smm_last_checked),
+           smm_error = EXCLUDED.smm_error,
+           smm_response_log = COALESCE(EXCLUDED.smm_response_log, orders.smm_response_log),
+           pix_end_to_end_id = COALESCE(EXCLUDED.pix_end_to_end_id, orders.pix_end_to_end_id),
+           checkout_id = COALESCE(EXCLUDED.checkout_id, orders.checkout_id),
+           transaction_id = COALESCE(EXCLUDED.transaction_id, orders.transaction_id),
+           checkout_url = COALESCE(EXCLUDED.checkout_url, orders.checkout_url),
+           updated_at = NOW()`,
+        [
+          merged.id,
+          merged.chave_pedido,
+          merged.cliente_whatsapp,
+          merged.cliente_instagram,
+          merged.pacote_id,
+          merged.pacote_nome,
+          merged.pacote_categoria,
+          merged.quantidade,
+          merged.valor,
+          merged.service_id ?? null,
+          merged.payment_status,
+          merged.smm_status,
+          merged.smm_order_id ?? null,
+          merged.smm_order_status ?? null,
+          merged.smm_start_count !== undefined ? String(merged.smm_start_count) : null,
+          merged.smm_remains !== undefined ? String(merged.smm_remains) : null,
+          merged.smm_last_checked ?? null,
+          merged.smm_error ?? null,
+          merged.smm_response_log ?? null,
+          merged.pix_end_to_end_id ?? null,
+          merged.checkout_id ?? null,
+          merged.transaction_id ?? null,
+          merged.checkout_url ?? null,
+          merged.data_hora,
+        ]
+      );
+      return { order: merged, driver: 'postgres', dbConnected: true };
+    } catch (err) {
+      dbWarning = `PostgreSQL indisponível: ${formatServerError(err, 'erro ao gravar pedido')}`;
+      console.warn('[Storage] Postgres dbUpsertOrder fallback:', dbWarning);
+    }
+  }
+
+  const sb = getSupabaseServerClient();
+  if (sb) {
+    try {
+      const sbPayload = {
+        id: merged.id,
+        chave_pedido: merged.chave_pedido,
+        cliente_whatsapp: merged.cliente_whatsapp,
+        cliente_instagram: merged.cliente_instagram,
+        pacote_id: merged.pacote_id,
+        pacote_nome: merged.pacote_nome,
+        pacote_categoria: merged.pacote_categoria,
+        quantidade: merged.quantidade,
+        valor: merged.valor,
+        status_pagamento: merged.status_pagamento,
+        status_smm: merged.status_smm,
+        order_id_fornecedor: merged.smm_order_id ?? null,
+        mensagem_erro: merged.smm_error ?? null,
+        smm_response_log: merged.smm_response_log ?? null,
+        pix_end_to_end_id: merged.pix_end_to_end_id ?? null,
+      };
+      const { error } = await sb.from('pedidos').upsert([sbPayload]);
+      if (!error) {
+        return { order: merged, driver: 'supabase', dbConnected: true };
+      }
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(error, 'erro ao gravar pedido')}`;
+    } catch (err) {
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(err, 'erro de conexão')}`;
+    }
+  }
+
+  const local = readLocalJson<any[]>(ORDERS_FILE, []);
+  const list = Array.isArray(local) ? [...local] : [];
+  const idx = list.findIndex((p) => p?.id === merged.id);
+  if (idx >= 0) {
+    list[idx] = merged;
+  } else {
+    list.unshift(merged);
+  }
+  writeLocalJson(ORDERS_FILE, list);
+  return {
+    order: merged,
+    driver: process.env.VERCEL ? 'ephemeral' : 'local',
+    dbConnected: false,
+    dbWarning: dbWarning || NO_EXTERNAL_DB_WARNING,
+  };
+}
+
+export async function dbPatchOrder(
+  id: string,
+  updates: Partial<OrderRecord>,
+  fallbackSnapshot?: Partial<OrderRecord>
+): Promise<{
+  order: OrderRecord | null;
+  driver: StorageDriver;
+  dbConnected: boolean;
+  dbWarning?: string;
+}> {
+  const existingRes = await dbGetOrderById(id);
+  const base = existingRes.order || (fallbackSnapshot ? normalizeOrderRecord({ ...fallbackSnapshot, id }) : null);
+  if (!base) {
+    return {
+      order: null,
+      driver: existingRes.driver,
+      dbConnected: existingRes.dbConnected,
+      dbWarning: existingRes.dbWarning,
+    };
+  }
+
+  const nextPayment =
+    base.payment_status === 'approved'
+      ? 'approved'
+      : updates.payment_status !== undefined
+      ? toCanonicalPaymentStatus(updates.payment_status)
+      : updates.status_pagamento !== undefined
+      ? toCanonicalPaymentStatus(updates.status_pagamento)
+      : base.payment_status;
+
+  const nextSmm =
+    updates.smm_status !== undefined
+      ? toCanonicalSmmStatus(updates.smm_status)
+      : updates.status_smm !== undefined
+      ? toCanonicalSmmStatus(updates.status_smm)
+      : base.smm_status;
+
+  const explicitClearError =
+    updates.smm_error === '' || updates.mensagem_erro === '';
+
+  const mergedInput: Partial<OrderRecord> & { id: string } = {
+    ...base,
+    ...updates,
+    id: base.id,
+    payment_status: nextPayment,
+    status_pagamento: toLegacyPaymentStatus(nextPayment),
+    smm_status: nextSmm,
+    status_smm: toLegacySmmStatus(nextSmm),
+    smm_error: explicitClearError
+      ? ''
+      : updates.smm_error ?? updates.mensagem_erro ?? base.smm_error,
+    mensagem_erro: explicitClearError
+      ? ''
+      : updates.smm_error ?? updates.mensagem_erro ?? base.smm_error,
+  };
+
+  return dbUpsertOrder(mergedInput);
+}
+
+// ==========================================
+// SETTINGS CRUD (Up Mídias, InfinitePay, WhatsApp)
+// ==========================================
+
+function mergeSettings(raw: any): PersistedSettings {
+  const defaults = getDefaultSettings();
+  const smm = raw?.smm && typeof raw.smm === 'object' ? raw.smm : {};
+  const inf = raw?.infinitepay && typeof raw.infinitepay === 'object' ? raw.infinitepay : {};
+  const wa = raw?.whatsapp && typeof raw.whatsapp === 'object' ? raw.whatsapp : {};
+
+  return {
+    smm: {
+      apiUrl: String(smm.apiUrl || defaults.smm.apiUrl).trim() || DEFAULT_UPMIDIAS_API_URL,
+      apiKey:
+        typeof smm.apiKey === 'string' && smm.apiKey.trim().length > 0
+          ? smm.apiKey.trim()
+          : defaults.smm.apiKey,
+      enabled: smm.enabled !== undefined ? Boolean(smm.enabled) : defaults.smm.enabled,
+      balance: String(smm.balance ?? defaults.smm.balance),
+      currency: String(smm.currency || defaults.smm.currency || 'BRL').slice(0, 12),
+      lastTestedAt: smm.lastTestedAt ? Number(smm.lastTestedAt) : undefined,
+    },
+    infinitepay: {
+      merchantName: String(inf.merchantName || defaults.infinitepay.merchantName).slice(0, 120),
+      handle: sanitizeInfinitePayHandle(inf.handle, defaults.infinitepay.handle),
+      pixKey: String(inf.pixKey ?? defaults.infinitepay.pixKey).slice(0, 120),
+      pixKeyType: ['cnpj', 'cpf', 'email', 'phone', 'random'].includes(inf.pixKeyType)
+        ? inf.pixKeyType
+        : defaults.infinitepay.pixKeyType,
+      apiKey: sanitizeInfinitePayKey(inf.apiKey) || defaults.infinitepay.apiKey,
+      webhookSecret:
+        sanitizeInfinitePayKey(inf.webhookSecret) || defaults.infinitepay.webhookSecret,
+      paymentLinkUrl: String(inf.paymentLinkUrl || '').slice(0, 300),
+      checkoutMode: inf.checkoutMode === 'modal_qr' ? 'modal_qr' : 'payment_link',
+      autoVerifyEnabled:
+        inf.autoVerifyEnabled !== undefined
+          ? Boolean(inf.autoVerifyEnabled)
+          : defaults.infinitepay.autoVerifyEnabled,
+      autoVerifySeconds: Math.min(
+        120,
+        Math.max(3, Number(inf.autoVerifySeconds) || defaults.infinitepay.autoVerifySeconds)
+      ),
+      enabled: inf.enabled !== undefined ? Boolean(inf.enabled) : defaults.infinitepay.enabled,
+    },
+    whatsapp: {
+      number: sanitizeWhatsappNumber(wa.number, defaults.whatsapp.number),
+      message:
+        String(wa.message ?? defaults.whatsapp.message).trim().slice(0, 400) ||
+        DEFAULT_WHATSAPP_MESSAGE,
+    },
+    updatedAt: String(raw?.updatedAt || new Date().toISOString()),
+  };
+}
+
+export async function dbGetSettings(): Promise<{
+  settings: PersistedSettings;
+  driver: StorageDriver;
+  dbConnected: boolean;
+  dbWarning?: string;
+}> {
+  let dbWarning: string | undefined;
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      await ensurePgSchema(pool);
+      const res = await pool.query(`SELECT * FROM app_settings WHERE id = 'primary' LIMIT 1`);
+      const row = res.rows[0];
+      if (row) {
+        return {
+          settings: mergeSettings({
+            smm: {
+              apiUrl: row.smm_api_url,
+              apiKey: row.smm_api_key,
+              enabled: row.smm_enabled,
+              balance: row.smm_balance,
+              currency: row.smm_currency,
+              lastTestedAt: row.smm_last_tested_at ? Number(row.smm_last_tested_at) : undefined,
+            },
+            infinitepay: row.infinitepay_config || {},
+            whatsapp: {
+              number: row.whatsapp_number,
+              message: row.whatsapp_message,
+            },
+            updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : undefined,
+          }),
+          driver: 'postgres',
+          dbConnected: true,
+        };
+      }
+      return { settings: getDefaultSettings(), driver: 'postgres', dbConnected: true };
+    } catch (err) {
+      dbWarning = `PostgreSQL indisponível: ${formatServerError(err, 'erro de conexão')}`;
+      console.warn('[Storage] Postgres dbGetSettings fallback:', dbWarning);
+    }
+  }
+
+  const sb = getSupabaseServerClient();
+  if (sb) {
+    try {
+      const { data, error } = await sb
+        .from('app_settings')
+        .select('*')
+        .eq('id', 'primary')
+        .maybeSingle();
+      if (!error) {
+        if (data) {
+          return {
+            settings: mergeSettings({
+              smm: {
+                apiUrl: data.smm_api_url,
+                apiKey: data.smm_api_key,
+                enabled: data.smm_enabled,
+                balance: data.smm_balance,
+                currency: data.smm_currency,
+                lastTestedAt: data.smm_last_tested_at,
+              },
+              infinitepay: data.infinitepay_config || {},
+              whatsapp: {
+                number: data.whatsapp_number,
+                message: data.whatsapp_message,
+              },
+              updatedAt: data.updated_at,
+            }),
+            driver: 'supabase',
+            dbConnected: true,
+          };
+        }
+        return { settings: getDefaultSettings(), driver: 'supabase', dbConnected: true };
+      }
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(error, 'tabela app_settings não pronta')}`;
+    } catch (err) {
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(err, 'erro de conexão')}`;
+    }
+  }
+
+  const local = readLocalJson<any>(SETTINGS_FILE, null);
+  return {
+    settings: local ? mergeSettings(local) : getDefaultSettings(),
+    driver: process.env.VERCEL ? 'ephemeral' : 'local',
+    dbConnected: false,
+    dbWarning: dbWarning || NO_EXTERNAL_DB_WARNING,
+  };
+}
+
+export async function dbSaveSettings(
+  partial: Partial<{
+    smm: Partial<PersistedSettings['smm']>;
+    infinitepay: Partial<PersistedSettings['infinitepay']>;
+    whatsapp: Partial<PersistedSettings['whatsapp']>;
+  }>
+): Promise<{
+  settings: PersistedSettings;
+  driver: StorageDriver;
+  dbConnected: boolean;
+  dbWarning?: string;
+}> {
+  const currentRes = await dbGetSettings();
+  const current = currentRes.settings;
+
+  const merged = mergeSettings({
+    smm: {
+      ...current.smm,
+      ...(partial.smm || {}),
+      // Preserve existing apiKey if incoming value is undefined or explicit mask placeholder
+      apiKey:
+        partial.smm?.apiKey === undefined
+          ? current.smm.apiKey
+          : String(partial.smm.apiKey).trim(),
+    },
+    infinitepay: {
+      ...current.infinitepay,
+      ...(partial.infinitepay || {}),
+      apiKey:
+        partial.infinitepay?.apiKey === undefined
+          ? current.infinitepay.apiKey
+          : sanitizeInfinitePayKey(partial.infinitepay.apiKey),
+      webhookSecret:
+        partial.infinitepay?.webhookSecret === undefined
+          ? current.infinitepay.webhookSecret
+          : sanitizeInfinitePayKey(partial.infinitepay.webhookSecret),
+    },
+    whatsapp: {
+      ...current.whatsapp,
+      ...(partial.whatsapp || {}),
+    },
+    updatedAt: new Date().toISOString(),
+  });
+
+  // Allow explicitly clearing apiKey if caller passes empty string ''
+  if (partial.smm && partial.smm.apiKey === '') {
+    merged.smm.apiKey = '';
+  }
+  if (partial.infinitepay && partial.infinitepay.apiKey === '') {
+    merged.infinitepay.apiKey = '';
+  }
+  if (partial.infinitepay && partial.infinitepay.webhookSecret === '') {
+    merged.infinitepay.webhookSecret = '';
+  }
+
+  let dbWarning = currentRes.dbWarning;
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      await ensurePgSchema(pool);
+      await pool.query(
+        `INSERT INTO app_settings (
+           id, smm_api_url, smm_api_key, smm_enabled, smm_balance, smm_currency, smm_last_tested_at,
+           infinitepay_config, whatsapp_number, whatsapp_message, updated_at
+         ) VALUES ('primary', $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           smm_api_url = EXCLUDED.smm_api_url,
+           smm_api_key = EXCLUDED.smm_api_key,
+           smm_enabled = EXCLUDED.smm_enabled,
+           smm_balance = EXCLUDED.smm_balance,
+           smm_currency = EXCLUDED.smm_currency,
+           smm_last_tested_at = EXCLUDED.smm_last_tested_at,
+           infinitepay_config = EXCLUDED.infinitepay_config,
+           whatsapp_number = EXCLUDED.whatsapp_number,
+           whatsapp_message = EXCLUDED.whatsapp_message,
+           updated_at = NOW()`,
+        [
+          merged.smm.apiUrl,
+          merged.smm.apiKey,
+          merged.smm.enabled,
+          merged.smm.balance,
+          merged.smm.currency,
+          merged.smm.lastTestedAt ?? null,
+          JSON.stringify(merged.infinitepay),
+          merged.whatsapp.number,
+          merged.whatsapp.message,
+        ]
+      );
+      return { settings: merged, driver: 'postgres', dbConnected: true };
+    } catch (err) {
+      dbWarning = `PostgreSQL indisponível: ${formatServerError(err, 'erro ao salvar')}`;
+      console.warn('[Storage] Postgres dbSaveSettings fallback:', dbWarning);
+    }
+  }
+
+  const sb = getSupabaseServerClient();
+  if (sb) {
+    try {
+      const { error } = await sb.from('app_settings').upsert([
+        {
+          id: 'primary',
+          smm_api_url: merged.smm.apiUrl,
+          smm_api_key: merged.smm.apiKey,
+          smm_enabled: merged.smm.enabled,
+          smm_balance: merged.smm.balance,
+          smm_currency: merged.smm.currency,
+          smm_last_tested_at: merged.smm.lastTestedAt ?? null,
+          infinitepay_config: merged.infinitepay,
+          whatsapp_number: merged.whatsapp.number,
+          whatsapp_message: merged.whatsapp.message,
+          updated_at: merged.updatedAt,
+        },
+      ]);
+      if (!error) return { settings: merged, driver: 'supabase', dbConnected: true };
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(error, 'erro ao salvar')}`;
+    } catch (err) {
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(err, 'erro de conexão')}`;
+    }
+  }
+
+  writeLocalJson(SETTINGS_FILE, merged);
+  return {
+    settings: merged,
+    driver: process.env.VERCEL ? 'ephemeral' : 'local',
+    dbConnected: false,
+    dbWarning: dbWarning || NO_EXTERNAL_DB_WARNING,
+  };
+}
+
+// ==========================================
+// ADMIN CREDENTIALS CRUD
+// ==========================================
+
+export async function dbGetAdminCredentials(): Promise<{
+  credential: StoredAdminCredRow | null;
+  driver: StorageDriver;
+  dbConnected: boolean;
+  dbWarning?: string;
+}> {
+  let dbWarning: string | undefined;
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      await ensurePgSchema(pool);
+      const res = await pool.query(
+        `SELECT username, password_salt, password_hash, algorithm, iterations, updated_at
+         FROM admin_credentials WHERE id = 'primary' LIMIT 1`
+      );
+      const row = res.rows[0];
+      if (row && row.username && row.password_salt && row.password_hash) {
+        return {
+          credential: {
+            username: String(row.username).trim().toLowerCase(),
+            salt: String(row.password_salt),
+            hash: String(row.password_hash),
+            algorithm: row.algorithm === 'PBKDF2-SHA256' ? 'PBKDF2-SHA256' : 'scrypt',
+            iterations: row.iterations ? Number(row.iterations) : undefined,
+            updatedAt: row.updated_at
+              ? new Date(row.updated_at).toISOString()
+              : new Date().toISOString(),
+          },
+          driver: 'postgres',
+          dbConnected: true,
+        };
+      }
+      return { credential: null, driver: 'postgres', dbConnected: true };
+    } catch (err) {
+      dbWarning = `PostgreSQL indisponível: ${formatServerError(err, 'erro de conexão')}`;
+      console.warn('[Storage] Postgres dbGetAdminCredentials fallback:', dbWarning);
+    }
+  }
+
+  const sb = getSupabaseServerClient();
+  if (sb) {
+    try {
+      const { data, error } = await sb
+        .from('admin_config')
+        .select('username, salt, password_hash, iterations, updated_at')
+        .eq('id', 'primary')
+        .maybeSingle();
+      if (!error) {
+        if (data && data.username && data.salt && data.password_hash) {
+          return {
+            credential: {
+              username: String(data.username).trim().toLowerCase(),
+              salt: String(data.salt),
+              hash: String(data.password_hash),
+              algorithm: String(data.password_hash).length === 64 ? 'PBKDF2-SHA256' : 'scrypt',
+              iterations: data.iterations ? Number(data.iterations) : undefined,
+              updatedAt: data.updated_at ? String(data.updated_at) : new Date().toISOString(),
+            },
+            driver: 'supabase',
+            dbConnected: true,
+          };
+        }
+        return { credential: null, driver: 'supabase', dbConnected: true };
+      }
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(error, 'tabela admin_config não pronta')}`;
+    } catch (err) {
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(err, 'erro de conexão')}`;
+    }
+  }
+
+  const local = readLocalJson<any>(ADMIN_CRED_FILE, null);
+  if (local && local.username && (local.salt || local.passwordSalt) && (local.hash || local.passwordHash)) {
+    const hash = String(local.hash || local.passwordHash);
+    return {
+      credential: {
+        username: String(local.username).trim().toLowerCase(),
+        salt: String(local.salt || local.passwordSalt),
+        hash,
+        algorithm: hash.length === 64 ? 'PBKDF2-SHA256' : 'scrypt',
+        iterations: local.iterations ? Number(local.iterations) : undefined,
+        updatedAt: String(local.updatedAt || new Date().toISOString()),
+      },
+      driver: process.env.VERCEL ? 'ephemeral' : 'local',
+      dbConnected: false,
+      dbWarning: dbWarning || NO_EXTERNAL_DB_WARNING,
+    };
+  }
+
+  return {
+    credential: null,
+    driver: process.env.VERCEL ? 'ephemeral' : 'local',
+    dbConnected: false,
+    dbWarning: dbWarning || NO_EXTERNAL_DB_WARNING,
+  };
+}
+
+export async function dbSaveAdminCredentials(
+  cred: StoredAdminCredRow
+): Promise<{
+  driver: StorageDriver;
+  dbConnected: boolean;
+  dbWarning?: string;
+}> {
+  let dbWarning: string | undefined;
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      await ensurePgSchema(pool);
+      await pool.query(
+        `INSERT INTO admin_credentials (id, username, password_salt, password_hash, algorithm, iterations, updated_at)
+         VALUES ('primary', $1, $2, $3, $4, $5, NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           username = EXCLUDED.username,
+           password_salt = EXCLUDED.password_salt,
+           password_hash = EXCLUDED.password_hash,
+           algorithm = EXCLUDED.algorithm,
+           iterations = EXCLUDED.iterations,
+           updated_at = NOW()`,
+        [
+          cred.username,
+          cred.salt,
+          cred.hash,
+          cred.algorithm,
+          cred.iterations ?? null,
+        ]
+      );
+      return { driver: 'postgres', dbConnected: true };
+    } catch (err) {
+      dbWarning = `PostgreSQL indisponível: ${formatServerError(err, 'erro ao salvar')}`;
+      console.warn('[Storage] Postgres dbSaveAdminCredentials fallback:', dbWarning);
+    }
+  }
+
+  const sb = getSupabaseServerClient();
+  if (sb) {
+    try {
+      const { error } = await sb.from('admin_config').upsert([
+        {
+          id: 'primary',
+          username: cred.username,
+          salt: cred.salt,
+          password_hash: cred.hash,
+          iterations: cred.iterations ?? 100000,
+          updated_at: cred.updatedAt,
+        },
+      ]);
+      if (!error) return { driver: 'supabase', dbConnected: true };
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(error, 'erro ao salvar')}`;
+    } catch (err) {
+      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(err, 'erro de conexão')}`;
+    }
+  }
+
+  writeLocalJson(ADMIN_CRED_FILE, {
+    username: cred.username,
+    salt: cred.salt,
+    hash: cred.hash,
+    algorithm: cred.algorithm,
+    updatedAt: cred.updatedAt,
+  });
+  return {
+    driver: process.env.VERCEL ? 'ephemeral' : 'local',
+    dbConnected: false,
+    dbWarning: dbWarning || NO_EXTERNAL_DB_WARNING,
+  };
+}
