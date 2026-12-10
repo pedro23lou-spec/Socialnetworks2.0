@@ -49,11 +49,11 @@ export function headerValue(
 }
 
 export function getQueryParam(req: ServerlessReq, name: string): string {
-  if (req.query && req.query[name] !== undefined) {
+  if (req?.query && req.query[name] !== undefined) {
     const val = req.query[name];
     return Array.isArray(val) ? String(val[0] || '').trim() : String(val || '').trim();
   }
-  if (req.url) {
+  if (req?.url) {
     try {
       const parsed = new URL(req.url, 'http://localhost');
       return (parsed.searchParams.get(name) || '').trim();

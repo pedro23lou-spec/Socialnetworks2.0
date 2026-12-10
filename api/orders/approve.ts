@@ -1,6 +1,6 @@
-import { isRequestAuthenticatedAdmin } from '../_lib/auth.js';
-import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../_lib/http.js';
-import { approveOrderAndDispatch } from '../_lib/smm.js';
+import { isRequestAuthenticatedAdmin } from '../../server-lib/auth.js';
+import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../../server-lib/http.js';
+import { approveOrderAndDispatch } from '../../server-lib/smm.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {

@@ -1,7 +1,7 @@
-import { isRequestAuthenticatedAdmin } from '../_lib/auth.js';
-import { getActiveStorageDriver } from '../_lib/db.js';
-import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../_lib/http.js';
-import { fetchUpMidiasBalance } from '../_lib/smm.js';
+import { isRequestAuthenticatedAdmin } from '../../server-lib/auth.js';
+import { getActiveStorageDriver } from '../../server-lib/db.js';
+import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../../server-lib/http.js';
+import { fetchUpMidiasBalance } from '../../server-lib/smm.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {

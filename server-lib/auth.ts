@@ -115,18 +115,22 @@ export function verifyStoredPassword(
   password: string,
   stored: { salt: string; hash: string; algorithm?: string; iterations?: number }
 ): boolean {
-  const algo = String(stored.algorithm || '').toLowerCase();
-  if (algo.includes('pbkdf2') || stored.hash.length === 64) {
-    const iterations = Number(stored.iterations) || INITIAL_PBKDF2_ITERATIONS;
-    const saltBuf = Buffer.from(stored.salt, 'hex');
-    const derived = crypto
-      .pbkdf2Sync(password, saltBuf, iterations, 32, 'sha256')
-      .toString('hex');
-    return safeHexEqual(derived, stored.hash);
-  }
+  try {
+    const algo = String(stored.algorithm || '').toLowerCase();
+    if (algo.includes('pbkdf2') || stored.hash.length === 64) {
+      const iterations = Number(stored.iterations) || INITIAL_PBKDF2_ITERATIONS;
+      const saltBuf = Buffer.from(stored.salt, 'hex');
+      const derived = crypto
+        .pbkdf2Sync(password, saltBuf, iterations, 32, 'sha256')
+        .toString('hex');
+      return safeHexEqual(derived, stored.hash);
+    }
 
-  const derived = crypto.scryptSync(password, stored.salt, 64).toString('hex');
-  return safeHexEqual(derived, stored.hash);
+    const derived = crypto.scryptSync(password, stored.salt, 64).toString('hex');
+    return safeHexEqual(derived, stored.hash);
+  } catch {
+    return false;
+  }
 }
 
 export function verifyInitialFallbackCredentials(username: string, password: string): boolean {
@@ -208,7 +212,7 @@ export function revokeAdminToken(token: string): void {
 }
 
 export function extractBearerToken(req: ServerlessReq): string {
-  const authHeader = headerValue(req.headers, 'authorization');
+  const authHeader = headerValue(req?.headers, 'authorization');
   if (!authHeader.toLowerCase().startsWith('bearer ')) return '';
   return authHeader.slice(7).trim();
 }
@@ -229,11 +233,11 @@ export function isRequestAuthenticatedAdmin(req: ServerlessReq): {
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
 export function getClientIp(req: ServerlessReq): string {
-  const forwarded = headerValue(req.headers, 'x-forwarded-for');
+  const forwarded = headerValue(req?.headers, 'x-forwarded-for');
   if (forwarded) return forwarded.split(',')[0].trim();
-  const realIp = headerValue(req.headers, 'x-real-ip');
+  const realIp = headerValue(req?.headers, 'x-real-ip');
   if (realIp) return realIp;
-  return req.ip || req.socket?.remoteAddress || 'unknown';
+  return req?.ip || req?.socket?.remoteAddress || 'unknown';
 }
 
 export function checkLoginRateLimit(ip: string): { allowed: boolean; retryAfterSec?: number } {

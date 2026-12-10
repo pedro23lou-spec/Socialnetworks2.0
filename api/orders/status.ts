@@ -1,5 +1,5 @@
-import { isRequestAuthenticatedAdmin } from '../_lib/auth.js';
-import { dbGetOrderById, dbGetSettings, OrderRecord } from '../_lib/db.js';
+import { isRequestAuthenticatedAdmin } from '../../server-lib/auth.js';
+import { dbGetOrderById, dbGetSettings, OrderRecord } from '../../server-lib/db.js';
 import {
   formatServerError,
   getQueryParam,
@@ -10,8 +10,8 @@ import {
   sendJson,
   ServerlessReq,
   ServerlessRes,
-} from '../_lib/http.js';
-import { approveOrderAndDispatch } from '../_lib/smm.js';
+} from '../../server-lib/http.js';
+import { approveOrderAndDispatch } from '../../server-lib/smm.js';
 
 function toPublicOrderView(order: OrderRecord) {
   return {

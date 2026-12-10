@@ -17,7 +17,7 @@ import infinitePayWebhookHandler from './api/webhook/infinitepay.js';
 import settingsHandler from './api/settings.js';
 import adminLoginHandler from './api/admin/login.js';
 import adminCredentialsHandler from './api/admin/credentials.js';
-import { formatServerError, ServerlessReq, ServerlessRes } from './api/_lib/http.js';
+import { formatServerError, ServerlessReq, ServerlessRes } from './server-lib/http.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

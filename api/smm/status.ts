@@ -1,11 +1,11 @@
-import { isRequestAuthenticatedAdmin } from '../_lib/auth.js';
+import { isRequestAuthenticatedAdmin } from '../../server-lib/auth.js';
 import {
   dbGetOrderById,
   dbListOrders,
   dbPatchOrder,
   getActiveStorageDriver,
   toLegacySmmStatus,
-} from '../_lib/db.js';
+} from '../../server-lib/db.js';
 import {
   formatServerError,
   getQueryParam,
@@ -13,8 +13,8 @@ import {
   sendJson,
   ServerlessReq,
   ServerlessRes,
-} from '../_lib/http.js';
-import { fetchUpMidiasOrderStatus } from '../_lib/smm.js';
+} from '../../server-lib/http.js';
+import { fetchUpMidiasOrderStatus } from '../../server-lib/smm.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {

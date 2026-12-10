@@ -1,5 +1,5 @@
-import { isRequestAuthenticatedAdmin } from '../_lib/auth.js';
-import { dbListOrders, dbUpsertOrder } from '../_lib/db.js';
+import { isRequestAuthenticatedAdmin } from '../../server-lib/auth.js';
+import { dbListOrders, dbUpsertOrder } from '../../server-lib/db.js';
 import {
   formatInstagramTargetLink,
   formatServerError,
@@ -7,7 +7,7 @@ import {
   sendJson,
   ServerlessReq,
   ServerlessRes,
-} from '../_lib/http.js';
+} from '../../server-lib/http.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {

@@ -343,7 +343,8 @@ function getPgPool(): Pool | null {
         connectionString: connStr,
         max: 5,
         idleTimeoutMillis: 15_000,
-        connectionTimeoutMillis: 8_000,
+        connectionTimeoutMillis: 4_500,
+        query_timeout: 5_000,
         ssl: isLocalHost ? false : { rejectUnauthorized: false },
       });
     } catch (err) {

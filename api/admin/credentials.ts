@@ -6,9 +6,9 @@ import {
   issueAdminToken,
   normalizeAdminUsername,
   validateNewAdminCredentials,
-} from '../_lib/auth.js';
-import { dbGetAdminCredentials, dbSaveAdminCredentials } from '../_lib/db.js';
-import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../_lib/http.js';
+} from '../../server-lib/auth.js';
+import { dbGetAdminCredentials, dbSaveAdminCredentials } from '../../server-lib/db.js';
+import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../../server-lib/http.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {

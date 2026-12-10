@@ -1,5 +1,5 @@
-import { isRequestAuthenticatedAdmin } from '../_lib/auth.js';
-import { dbGetOrderById, dbPatchOrder, OrderRecord } from '../_lib/db.js';
+import { isRequestAuthenticatedAdmin } from '../../server-lib/auth.js';
+import { dbGetOrderById, dbPatchOrder, OrderRecord } from '../../server-lib/db.js';
 import {
   formatServerError,
   getQueryParam,
@@ -7,7 +7,7 @@ import {
   sendJson,
   ServerlessReq,
   ServerlessRes,
-} from '../_lib/http.js';
+} from '../../server-lib/http.js';
 
 function extractOrderId(req: ServerlessReq): string {
   const fromParams = req.params?.id ? String(req.params.id).trim() : '';

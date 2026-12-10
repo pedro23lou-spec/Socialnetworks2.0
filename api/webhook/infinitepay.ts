@@ -1,4 +1,4 @@
-import { dbGetOrderById, dbGetSettings, dbPatchOrder } from '../_lib/db.js';
+import { dbGetOrderById, dbGetSettings, dbPatchOrder } from '../../server-lib/db.js';
 import {
   constantTimeEquals,
   formatServerError,
@@ -9,8 +9,8 @@ import {
   sendJson,
   ServerlessReq,
   ServerlessRes,
-} from '../_lib/http.js';
-import { approveOrderAndDispatch } from '../_lib/smm.js';
+} from '../../server-lib/http.js';
+import { approveOrderAndDispatch } from '../../server-lib/smm.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {
