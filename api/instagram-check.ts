@@ -1,7 +1,11 @@
+import { isRequestAuthenticatedAdmin } from '../server-lib/auth.js';
+import { dbGetSettings } from '../server-lib/db.js';
 import {
+  DEFAULT_RAPIDAPI_HOST,
   formatServerError,
   getQueryParam,
   isBlockedPrivateHost,
+  normalizeRapidApiHostInput,
   parseBody,
   sendJson,
   ServerlessReq,
@@ -106,12 +110,7 @@ export function extractInstagramUsername(rawInput: unknown): {
 }
 
 function normalizeRapidApiHost(rawHost?: string): string | null {
-  const candidate = String(rawHost || 'instagram-scraper-api2.p.rapidapi.com')
-    .trim()
-    .toLowerCase();
-  if (!candidate || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(candidate)) return null;
-  if (isBlockedPrivateHost(candidate)) return null;
-  return candidate;
+  return normalizeRapidApiHostInput(String(rawHost || DEFAULT_RAPIDAPI_HOST));
 }
 
 async function fetchRapidApiJson(
@@ -320,6 +319,17 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
 
   try {
     const body = req.method === 'POST' ? parseBody(req.body) : {};
+    const isTestMode = Boolean(body.testMode || getQueryParam(req, 'test') === '1');
+    const adminAuth = isRequestAuthenticatedAdmin(req);
+
+    if (isTestMode && !adminAuth.authenticated) {
+      return sendJson(res, 401, {
+        success: false,
+        requiresReauth: true,
+        error: 'Autenticação de administrador necessária para testar a API de verificação.',
+      });
+    }
+
     const rawTarget =
       getQueryParam(req, 'username') ||
       getQueryParam(req, 'user') ||
@@ -337,22 +347,67 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
     }
     const username = extracted.username;
 
-    const rapidApiKey = String(process.env.RAPIDAPI_KEY || '').trim();
+    let dbIgConfig: { enabled?: boolean; apiHost?: string; apiKey?: string } | null = null;
+    try {
+      const { settings } = await dbGetSettings();
+      if (settings?.instagramCheck) {
+        dbIgConfig = settings.instagramCheck;
+      }
+    } catch {
+      // Fall back to environment variables if DB read fails transiently
+      dbIgConfig = null;
+    }
+
+    if (!isTestMode && dbIgConfig && dbIgConfig.enabled === false) {
+      return sendJson(res, 200, {
+        success: false,
+        disabled: true,
+        code: 'VERIFICATION_DISABLED',
+        error: 'A verificação de perfil está desativada nas configurações da loja.',
+      });
+    }
+
+    // Only authenticated admin testMode may supply temporary unsaved host/key overrides
+    const overrideHostRaw =
+      isTestMode && adminAuth.authenticated && typeof body.apiHost === 'string'
+        ? body.apiHost.trim()
+        : '';
+    const overrideKeyRaw =
+      isTestMode && adminAuth.authenticated && typeof body.apiKey === 'string'
+        ? body.apiKey.trim()
+        : '';
+
+    if (overrideHostRaw && !normalizeRapidApiHostInput(overrideHostRaw)) {
+      return sendJson(res, 400, {
+        success: false,
+        code: 'INVALID_RAPIDAPI_HOST',
+        error:
+          'Link / Host da API inválido. Informe um domínio ou URL HTTPS público válido (ex: instagram-scraper-api2.p.rapidapi.com).',
+      });
+    }
+
+    const dbKey = String(dbIgConfig?.apiKey || '').trim();
+    const envKey = String(process.env.RAPIDAPI_KEY || '').trim();
+    const rapidApiKey = overrideKeyRaw || dbKey || envKey;
+
     if (!rapidApiKey) {
       return sendJson(res, 503, {
         success: false,
         code: 'RAPIDAPI_NOT_CONFIGURED',
         error:
-          'A consulta de perfil está aguardando configuração de RAPIDAPI_KEY nas variáveis de ambiente do servidor.',
+          'A consulta de perfil aguarda a configuração da chave X-RapidAPI-Key no Painel ADM ou na variável RAPIDAPI_KEY.',
       });
     }
 
-    const rapidApiHost = normalizeRapidApiHost(process.env.RAPIDAPI_HOST);
+    const dbHost = String(dbIgConfig?.apiHost || '').trim();
+    const envHost = String(process.env.RAPIDAPI_HOST || '').trim();
+    const chosenHostInput = overrideHostRaw || dbHost || envHost || DEFAULT_RAPIDAPI_HOST;
+    const rapidApiHost = normalizeRapidApiHost(chosenHostInput);
     if (!rapidApiHost) {
       return sendJson(res, 500, {
         success: false,
         code: 'INVALID_RAPIDAPI_HOST',
-        error: 'A variável RAPIDAPI_HOST configurada no servidor é inválida.',
+        error: 'O host da API de verificação configurado é inválido.',
       });
     }
 
@@ -550,6 +605,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       avatar: avatarUrl,
       ...(avatarProxyUrl ? { avatar_proxy_url: avatarProxyUrl } : {}),
       is_private: isPrivate,
+      ...(isTestMode ? { resolvedHost: rapidApiHost, postsCount: posts.length } : {}),
       profile: {
         username: cleanUsername,
         full_name: fullName,

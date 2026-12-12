@@ -1,5 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { InfinitePayConfig, SmmConfig, SupabaseConfig, WhatsAppConfig } from '../../types';
+import {
+  InfinitePayConfig,
+  InstagramCheckConfig,
+  SmmConfig,
+  SupabaseConfig,
+  WhatsAppConfig,
+} from '../../types';
 import {
   Settings,
   Zap,
@@ -24,13 +30,17 @@ import {
   LogIn,
   Clock,
   MessageCircle,
-  ExternalLink
+  ExternalLink,
+  Instagram,
+  Search
 } from 'lucide-react';
 import { useToast } from '../Toast';
 import { testSmmConnection } from '../../services/smmService';
 import {
   BackendStorageDriver,
+  DEFAULT_INSTAGRAM_CHECK_CONFIG,
   DEFAULT_WHATSAPP_CONFIG,
+  testInstagramCheckConnection,
 } from '../../services/settingsService';
 import {
   getAdminCredentialInfo,
@@ -41,13 +51,15 @@ import { autoDetectPixType, buildBacenPixPayload, DetectedPixType } from '../../
 import { formatError, safeDisplayText } from '../../utils/formatError';
 import QRCode from 'qrcode';
 
-export type SettingsSubTab = 'smm' | 'pix' | 'whatsapp' | 'supabase' | 'security';
+export type SettingsSubTab = 'smm' | 'pix' | 'instagram' | 'whatsapp' | 'supabase' | 'security';
 
 interface SettingsSectionProps {
   smmConfig: SmmConfig;
   onSaveSmmConfig: (config: SmmConfig) => void | Promise<void>;
   infinitePayConfig: InfinitePayConfig;
   onSaveInfinitePayConfig: (config: InfinitePayConfig) => void | Promise<void>;
+  instagramCheckConfig?: InstagramCheckConfig;
+  onSaveInstagramCheckConfig?: (config: InstagramCheckConfig) => void | Promise<void>;
   whatsappConfig?: WhatsAppConfig;
   onSaveWhatsappConfig?: (config: WhatsAppConfig) => void | Promise<void>;
   supabaseConfig: SupabaseConfig;
@@ -65,6 +77,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   onSaveSmmConfig,
   infinitePayConfig,
   onSaveInfinitePayConfig,
+  instagramCheckConfig = DEFAULT_INSTAGRAM_CHECK_CONFIG,
+  onSaveInstagramCheckConfig,
   whatsappConfig = DEFAULT_WHATSAPP_CONFIG,
   onSaveWhatsappConfig,
   supabaseConfig,
@@ -188,6 +202,99 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
     setAutoVerify(infinitePayConfig.autoVerifyEnabled !== false);
     setAutoVerifySec(infinitePayConfig.autoVerifySeconds || 12);
   }, [infinitePayConfig]);
+
+  // ==========================================
+  // 2C. INSTAGRAM PROFILE CHECK LOCAL STATE
+  // ==========================================
+  const [igEnabled, setIgEnabled] = useState(instagramCheckConfig.enabled !== false);
+  const [igHost, setIgHost] = useState(
+    instagramCheckConfig.apiHost ?? DEFAULT_INSTAGRAM_CHECK_CONFIG.apiHost
+  );
+  const [igKey, setIgKey] = useState(instagramCheckConfig.apiKey || '');
+  const [showIgKey, setShowIgKey] = useState(false);
+  const [igTestHandle, setIgTestHandle] = useState('@instagram');
+  const [isTestingIg, setIsTestingIg] = useState(false);
+  const [isSavingIg, setIsSavingIg] = useState(false);
+  const [igTestStatus, setIgTestStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [igTestMessage, setIgTestMessage] = useState('');
+
+  useEffect(() => {
+    setIgEnabled(instagramCheckConfig.enabled !== false);
+    setIgHost(instagramCheckConfig.apiHost ?? DEFAULT_INSTAGRAM_CHECK_CONFIG.apiHost);
+    setIgKey(instagramCheckConfig.apiKey || '');
+  }, [instagramCheckConfig]);
+
+  const handleToggleInstagramEnabled = async () => {
+    const nextEnabled = !igEnabled;
+    setIgEnabled(nextEnabled);
+    if (onSaveInstagramCheckConfig) {
+      await onSaveInstagramCheckConfig({
+        ...instagramCheckConfig,
+        enabled: nextEnabled,
+      });
+    }
+  };
+
+  const handleTestInstagramConnection = async () => {
+    setIsTestingIg(true);
+    setIgTestStatus('idle');
+    setIgTestMessage('');
+    try {
+      const res = await testInstagramCheckConnection({
+        username: igTestHandle.trim() || 'instagram',
+        apiHost: igHost.trim() || undefined,
+        apiKey: igKey.trim() || undefined,
+      });
+      if (res.requiresReauth) {
+        onRequireReauth?.();
+        return;
+      }
+      if (res.success) {
+        const privacyText = res.is_private ? 'Perfil Privado' : 'Perfil Público';
+        const hostNote = res.resolvedHost ? ` via ${res.resolvedHost}` : '';
+        setIgTestStatus('success');
+        setIgTestMessage(
+          `Conexão OK${hostNote}! Retornado @${safeDisplayText(res.username, 'instagram')} (${safeDisplayText(
+            res.name,
+            ''
+          )} · ${privacyText} · ${res.postsCount ?? 0} posts).`
+        );
+        showToast('API de verificação do Instagram respondeu com sucesso!', 'success');
+      } else {
+        const errMsg = formatError(
+          res.error,
+          'Falha ao consultar API de verificação do Instagram.'
+        );
+        setIgTestStatus('error');
+        setIgTestMessage(errMsg);
+        showToast('Falha no teste da API de verificação.', 'error');
+      }
+    } catch (err: unknown) {
+      const errMsg = formatError(err, 'Erro inesperado ao testar conexão.');
+      setIgTestStatus('error');
+      setIgTestMessage(errMsg);
+      showToast('Erro de conexão ao testar verificação.', 'error');
+    } finally {
+      setIsTestingIg(false);
+    }
+  };
+
+  const handleSaveInstagramCheck = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveInstagramCheckConfig) return;
+    setIsSavingIg(true);
+    try {
+      await onSaveInstagramCheckConfig({
+        ...instagramCheckConfig,
+        enabled: igEnabled,
+        apiHost: igHost.trim(),
+        apiKey: igKey.trim(),
+        lastTestedAt: Date.now(),
+      });
+    } finally {
+      setIsSavingIg(false);
+    }
+  };
 
   // ==========================================
   // 2B. WHATSAPP SUPPORT LOCAL STATE
@@ -484,7 +591,23 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
           <span>Gateway InfinitePay (Pix)</span>
         </button>
 
-        {/* Bloco 3: WhatsApp Suporte */}
+        {/* Bloco 3: Verificação de Perfil (Instagram) */}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'instagram'}
+          onClick={() => setSubTab('instagram')}
+          className={`flex-1 min-w-fit shrink-0 whitespace-nowrap py-2.5 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
+            subTab === 'instagram'
+              ? 'bg-purple-600 text-white shadow-lg shadow-purple-950/40'
+              : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+          }`}
+        >
+          <Instagram className="w-4 h-4 text-pink-400 shrink-0" />
+          <span>Verificação Instagram</span>
+        </button>
+
+        {/* Bloco 4: WhatsApp Suporte */}
         <button
           type="button"
           role="tab"
@@ -924,6 +1047,185 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               >
                 <Save className="w-4 h-4" />
                 <span>{isSavingPix ? 'Salvando...' : 'Salvar Configurações InfinitePay'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* =========================================================================
+          BLOCO 2C: VERIFICAÇÃO DE PERFIL (INSTAGRAM)
+          ========================================================================= */}
+      {subTab === 'instagram' && (
+        <div className="p-5 sm:p-7 rounded-2xl bg-[#0B0F1E] border border-slate-800/90 shadow-sm space-y-6 animate-in fade-in duration-150">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-800 flex-wrap gap-3">
+            <div>
+              <h2 className="text-base font-bold text-white tracking-tight flex items-center gap-2">
+                <Instagram className="w-5 h-5 text-pink-400" />
+                <span>Verificação de Perfil (Instagram)</span>
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Configure a API RapidAPI para verificar contas públicas, exibir foto e permitir seleção/divisão de posts no checkout.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-800">
+              <span className="text-xs font-bold text-slate-200">
+                Verificação de Perfil Ativa:
+              </span>
+              <span
+                className={`text-xs font-bold ${
+                  igEnabled ? 'text-emerald-400' : 'text-slate-400'
+                }`}
+              >
+                {igEnabled ? 'Ligado' : 'Desligado'}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={igEnabled}
+                aria-label="Verificação de Perfil Ativa"
+                onClick={() => void handleToggleInstagramEnabled()}
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-pink-400 ${
+                  igEnabled ? 'bg-emerald-500' : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                    igEnabled ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          {!igEnabled && (
+            <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <strong>Verificação desativada na loja:</strong> o botão &quot;Verificar Perfil&quot; e a grade de posts ficam ocultos no checkout. O cliente informa apenas o @ ou link da publicação e segue direto para o pagamento Pix (ordem única para a API SMM).
+              </div>
+            </div>
+          )}
+
+          {/* Quick Connection Tester */}
+          <div className="p-4 rounded-xl bg-gradient-to-r from-pink-950/35 via-purple-950/25 to-[#0A0E1A] border border-pink-500/30 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-bold text-pink-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <Search className="w-3.5 h-3.5" />
+                  <span>Testar Conexão com a API</span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Consulte um @ rápido usando o Host e a Chave digitados abaixo antes de ativar na vitrine.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  type="text"
+                  value={igTestHandle}
+                  onChange={(e) => setIgTestHandle(e.target.value)}
+                  placeholder="@instagram"
+                  aria-label="Usuário para teste de conexão"
+                  className="w-36 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-pink-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleTestInstagramConnection()}
+                  disabled={isTestingIg}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-bold shadow-md shadow-pink-950/40 transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isTestingIg ? 'animate-spin' : ''}`} />
+                  <span>{isTestingIg ? 'Testando...' : 'Testar Conexão'}</span>
+                </button>
+              </div>
+            </div>
+
+            {igTestStatus !== 'idle' && (
+              <div
+                role="status"
+                className={`p-3 rounded-xl text-xs flex items-start gap-2.5 ${
+                  igTestStatus === 'success'
+                    ? 'bg-emerald-950/60 border border-emerald-500/40 text-emerald-200'
+                    : 'bg-rose-950/60 border border-rose-500/40 text-rose-200'
+                }`}
+              >
+                {igTestStatus === 'success' ? (
+                  <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                )}
+                <div className="leading-snug">{safeDisplayText(igTestMessage)}</div>
+              </div>
+            )}
+          </div>
+
+          <form onSubmit={handleSaveInstagramCheck} className="space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between flex-wrap gap-1">
+                <label
+                  htmlFor="ig-api-host"
+                  className="block text-xs font-bold text-slate-300 uppercase tracking-wider"
+                >
+                  Link / URL Base ou Host da API
+                </label>
+                <span className="text-[11px] text-slate-500">
+                  Padrão: instagram-scraper-api2.p.rapidapi.com
+                </span>
+              </div>
+              <input
+                id="ig-api-host"
+                type="text"
+                value={igHost}
+                onChange={(e) => setIgHost(e.target.value)}
+                placeholder="https://instagram-scraper-api2.p.rapidapi.com ou instagram-scraper-api2.p.rapidapi.com"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-pink-500"
+              />
+              <p className="text-[11px] text-slate-500">
+                Aceita o link completo com <span className="font-mono text-slate-400">https://</span> ou apenas o domínio (compatível com Instagram Scraper API2 e RocketAPI). Se vazio, usa <span className="font-mono text-slate-400">RAPIDAPI_HOST</span> da Vercel.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="ig-api-key"
+                className="block text-xs font-bold text-slate-300 uppercase tracking-wider"
+              >
+                Chave da API (X-RapidAPI-Key)
+              </label>
+              <div className="relative">
+                <input
+                  id="ig-api-key"
+                  type={showIgKey ? 'text' : 'password'}
+                  value={igKey}
+                  onChange={(e) => setIgKey(e.target.value)}
+                  placeholder="Cole sua X-RapidAPI-Key aqui (ou use RAPIDAPI_KEY na Vercel)"
+                  className="w-full pl-3.5 pr-11 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-pink-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowIgKey(!showIgKey)}
+                  aria-label={showIgKey ? 'Ocultar chave RapidAPI' : 'Mostrar chave RapidAPI'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1 rounded cursor-pointer"
+                  title={showIgKey ? 'Ocultar chave' : 'Mostrar chave'}
+                >
+                  {showIgKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Salva de forma persistente no banco de dados. Se deixar em branco, o servidor usa a variável <span className="font-mono text-slate-400">RAPIDAPI_KEY</span> configurada na Vercel.
+              </p>
+            </div>
+
+            <div className="pt-2">
+              <button
+                type="submit"
+                disabled={isSavingIg}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 hover:from-pink-500 hover:to-purple-500 text-white text-xs font-bold shadow-lg shadow-pink-950/40 transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSavingIg ? 'Salvando...' : 'Salvar Verificação de Perfil'}</span>
               </button>
             </div>
           </form>

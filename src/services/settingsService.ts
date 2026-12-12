@@ -1,4 +1,11 @@
-import { InfinitePayConfig, PackageCategory, PackageItem, SmmConfig, WhatsAppConfig } from '../types';
+import {
+  InfinitePayConfig,
+  InstagramCheckConfig,
+  PackageCategory,
+  PackageItem,
+  SmmConfig,
+  WhatsAppConfig,
+} from '../types';
 import { formatError, safeDisplayText } from '../utils/formatError';
 import { safeParseJsonResponse } from '../utils/safeFetchJson';
 import { getAdminAuthHeaders } from './adminTokenStore';
@@ -10,12 +17,19 @@ export const DEFAULT_WHATSAPP_CONFIG: WhatsAppConfig = {
   message: 'Olá! Vim pelo site Social Networks e preciso de suporte.',
 };
 
+export const DEFAULT_INSTAGRAM_CHECK_CONFIG: InstagramCheckConfig = {
+  enabled: true,
+  apiHost: 'instagram-scraper-api2.p.rapidapi.com',
+  apiKey: '',
+};
+
 export type BackendStorageDriver = 'postgres' | 'supabase' | 'local' | 'ephemeral';
 
 export interface FullServerSettings {
   smm: SmmConfig;
   infinitepay: InfinitePayConfig;
   whatsapp: WhatsAppConfig;
+  instagramCheck: InstagramCheckConfig;
   packages?: PackageItem[];
   updatedAt?: string;
 }
@@ -94,6 +108,8 @@ function sanitizeServerSettings(raw: any): FullServerSettings | undefined {
   const smmRaw = raw.smm && typeof raw.smm === 'object' ? raw.smm : {};
   const infRaw = raw.infinitepay && typeof raw.infinitepay === 'object' ? raw.infinitepay : {};
   const waRaw = raw.whatsapp && typeof raw.whatsapp === 'object' ? raw.whatsapp : {};
+  const igRaw =
+    raw.instagramCheck && typeof raw.instagramCheck === 'object' ? raw.instagramCheck : {};
 
   const balanceNum = Number.parseFloat(String(smmRaw.balance ?? '0'));
   return {
@@ -129,6 +145,18 @@ function sanitizeServerSettings(raw: any): FullServerSettings | undefined {
       message:
         safeDisplayText(waRaw.message, DEFAULT_WHATSAPP_CONFIG.message).trim() ||
         DEFAULT_WHATSAPP_CONFIG.message,
+    },
+    instagramCheck: {
+      enabled: igRaw.enabled !== false,
+      apiHost:
+        igRaw.apiHost === ''
+          ? ''
+          : safeDisplayText(igRaw.apiHost, DEFAULT_INSTAGRAM_CHECK_CONFIG.apiHost),
+      apiKey: safeDisplayText(igRaw.apiKey, ''),
+      lastTestedAt:
+        typeof igRaw.lastTestedAt === 'number' && Number.isFinite(igRaw.lastTestedAt)
+          ? igRaw.lastTestedAt
+          : undefined,
     },
     packages: sanitizeServerPackageItems(raw.packages),
     updatedAt: raw.updatedAt ? safeDisplayText(raw.updatedAt, '') : undefined,
@@ -172,6 +200,8 @@ export async function fetchPublicStoreSettings(): Promise<{
   whatsapp: WhatsAppConfig;
   infinitepayHandle?: string;
   merchantName?: string;
+  instagramCheckEnabled: boolean;
+  instagramCheckConfigured: boolean;
   packages?: PackageItem[];
   storageDriver?: BackendStorageDriver;
   dbConnected?: boolean;
@@ -202,6 +232,8 @@ export async function fetchPublicStoreSettings(): Promise<{
       merchantName: parsed.data.infinitepay?.merchantName
         ? safeDisplayText(parsed.data.infinitepay.merchantName, '') || undefined
         : undefined,
+      instagramCheckEnabled: parsed.data.instagramCheck?.enabled === true,
+      instagramCheckConfigured: parsed.data.instagramCheck?.configured === true,
       packages: sanitizeServerPackageItems(parsed.data.packages),
       storageDriver: parsed.data.storageDriver,
       dbConnected:
@@ -282,6 +314,7 @@ export async function saveAdminSettingsToServer(patch: {
   smm?: Partial<SmmConfig>;
   infinitepay?: Partial<InfinitePayConfig>;
   whatsapp?: Partial<WhatsAppConfig>;
+  instagramCheck?: Partial<InstagramCheckConfig>;
   packages?: PackageItem[];
 }): Promise<{
   success: boolean;
@@ -357,4 +390,80 @@ export async function saveAdminSettingsToServer(patch: {
  */
 export async function saveAdminPackagesToServer(packages: PackageItem[]) {
   return saveAdminSettingsToServer({ packages });
+}
+
+/**
+ * Tests the RapidAPI Instagram profile lookup from the Admin panel before enabling on the store.
+ */
+export async function testInstagramCheckConnection(params: {
+  username?: string;
+  apiHost?: string;
+  apiKey?: string;
+}): Promise<{
+  success: boolean;
+  requiresReauth?: boolean;
+  username?: string;
+  name?: string;
+  is_private?: boolean;
+  postsCount?: number;
+  resolvedHost?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/instagram-check.js', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...getAdminAuthHeaders(),
+      },
+      body: JSON.stringify({
+        testMode: true,
+        username: params.username?.trim() || 'instagram',
+        apiHost: params.apiHost?.trim() || undefined,
+        apiKey: params.apiKey?.trim() || undefined,
+      }),
+    });
+
+    const parsed = await safeParseJsonResponse(res);
+    if (parsed.status === 401) {
+      return {
+        success: false,
+        requiresReauth: true,
+        error: formatError(
+          parsed.data?.error ?? parsed.errorMessage,
+          'Sessão expirada. Faça login novamente.'
+        ),
+      };
+    }
+
+    if (!parsed.ok || !parsed.data?.success) {
+      return {
+        success: false,
+        error: formatError(
+          parsed.data?.error ?? parsed.errorMessage,
+          'Falha ao consultar API de verificação do Instagram.'
+        ),
+      };
+    }
+
+    return {
+      success: true,
+      username: safeDisplayText(parsed.data.username, ''),
+      name: safeDisplayText(parsed.data.name, ''),
+      is_private: Boolean(parsed.data.is_private),
+      postsCount:
+        typeof parsed.data.postsCount === 'number'
+          ? parsed.data.postsCount
+          : Array.isArray(parsed.data.posts)
+          ? parsed.data.posts.length
+          : 0,
+      resolvedHost: safeDisplayText(parsed.data.resolvedHost, ''),
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: `Erro de conexão ao testar verificação: ${formatError(err, 'falha de rede')}`,
+    };
+  }
 }

@@ -51,6 +51,13 @@ export interface WhatsAppConfig {
   message: string; // Mensagem inicial pronta
 }
 
+export interface InstagramCheckConfig {
+  enabled: boolean;
+  apiHost: string; // Ex: instagram-scraper-api2.p.rapidapi.com (normalizado mesmo se colado com https://)
+  apiKey: string; // X-RapidAPI-Key
+  lastTestedAt?: number;
+}
+
 export interface SupabaseConfig {
   supabaseUrl: string;
   supabaseAnonKey: string;

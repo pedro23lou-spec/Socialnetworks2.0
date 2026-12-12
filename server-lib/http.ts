@@ -23,6 +23,7 @@ export const DEFAULT_INFINITEPAY_HANDLE = 'socialnetworks';
 export const DEFAULT_WHATSAPP_NUMBER = '5541991945636';
 export const DEFAULT_WHATSAPP_MESSAGE =
   'Olá! Vim pelo site Social Networks e preciso de suporte.';
+export const DEFAULT_RAPIDAPI_HOST = 'instagram-scraper-api2.p.rapidapi.com';
 
 const LEGACY_PLACEHOLDER_KEY_PREFIXES = ['inf_live_89a72b', 'whsec_98214fa'];
 
@@ -363,4 +364,36 @@ export function formatInstagramTargetLink(raw: unknown): { display: string; link
 export function sanitizeWhatsappNumber(raw: unknown, fallback = DEFAULT_WHATSAPP_NUMBER): string {
   const digits = String(raw ?? '').replace(/\D/g, '').slice(0, 15);
   return digits.length >= 10 ? digits : fallback;
+}
+
+/**
+ * Normalizes a RapidAPI base URL (https://...) or bare hostname into a clean public hostname,
+ * returning null if the input uses an insecure scheme, credentials, or a private/loopback address.
+ */
+export function normalizeRapidApiHostInput(rawHost: unknown): string | null {
+  const raw = String(rawHost ?? '').trim();
+  if (!raw || raw.length > 300) return null;
+
+  let hostCandidate = raw;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'https:') return null;
+      if (parsed.username || parsed.password) return null;
+      hostCandidate = parsed.hostname;
+    } catch {
+      return null;
+    }
+  } else {
+    hostCandidate = raw.split(/[/?#]/)[0].trim();
+  }
+
+  const normalized = hostCandidate.toLowerCase();
+  if (!normalized || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(normalized)) {
+    return null;
+  }
+  if (isBlockedPrivateHost(normalized)) {
+    return null;
+  }
+  return normalized;
 }

@@ -4,10 +4,12 @@ import { Pool } from 'pg';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
   DEFAULT_INFINITEPAY_HANDLE,
+  DEFAULT_RAPIDAPI_HOST,
   DEFAULT_UPMIDIAS_API_URL,
   DEFAULT_WHATSAPP_MESSAGE,
   DEFAULT_WHATSAPP_NUMBER,
   formatServerError,
+  normalizeRapidApiHostInput,
   sanitizeInfinitePayHandle,
   sanitizeInfinitePayKey,
   sanitizeWhatsappNumber,
@@ -117,6 +119,12 @@ export interface PersistedSettings {
   whatsapp: {
     number: string;
     message: string;
+  };
+  instagramCheck: {
+    enabled: boolean;
+    apiHost: string;
+    apiKey: string;
+    lastTestedAt?: number;
   };
   packages?: PersistedPackageItem[];
   updatedAt: string;
@@ -331,6 +339,12 @@ export function getDefaultSettings(): PersistedSettings {
         String(process.env.WHATSAPP_SUPPORT_MESSAGE || DEFAULT_WHATSAPP_MESSAGE).trim() ||
         DEFAULT_WHATSAPP_MESSAGE,
     },
+    instagramCheck: {
+      enabled: true,
+      apiHost:
+        normalizeRapidApiHostInput(process.env.RAPIDAPI_HOST) || DEFAULT_RAPIDAPI_HOST,
+      apiKey: String(process.env.RAPIDAPI_KEY || '').trim(),
+    },
     updatedAt: new Date().toISOString(),
   };
 }
@@ -511,6 +525,7 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
           whatsapp_number VARCHAR(24) NOT NULL DEFAULT '5541991945636',
           whatsapp_message TEXT NOT NULL DEFAULT 'Olá! Vim pelo site Social Networks e preciso de suporte.',
           admin_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+          instagram_check_config JSONB NOT NULL DEFAULT '{}'::jsonb,
           packages_config JSONB DEFAULT NULL,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
@@ -518,6 +533,10 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
       await pool.query(`
         ALTER TABLE app_settings
         ADD COLUMN IF NOT EXISTS admin_config JSONB NOT NULL DEFAULT '{}'::jsonb;
+      `);
+      await pool.query(`
+        ALTER TABLE app_settings
+        ADD COLUMN IF NOT EXISTS instagram_check_config JSONB NOT NULL DEFAULT '{}'::jsonb;
       `);
       await pool.query(`
         ALTER TABLE app_settings
@@ -1050,7 +1069,27 @@ function mergeSettings(raw: any): PersistedSettings {
   const smm = raw?.smm && typeof raw.smm === 'object' ? raw.smm : {};
   const inf = raw?.infinitepay && typeof raw.infinitepay === 'object' ? raw.infinitepay : {};
   const wa = raw?.whatsapp && typeof raw.whatsapp === 'object' ? raw.whatsapp : {};
+  const ig =
+    raw?.instagramCheck && typeof raw.instagramCheck === 'object'
+      ? raw.instagramCheck
+      : raw?.instagram_check_config && typeof raw.instagram_check_config === 'object'
+      ? raw.instagram_check_config
+      : {};
   const packages = sanitizePackagesList(raw?.packages ?? raw?.packages_config);
+
+  const normalizedIgHost =
+    ig.apiHost === ''
+      ? ''
+      : typeof ig.apiHost === 'string' && ig.apiHost.trim().length > 0
+      ? normalizeRapidApiHostInput(ig.apiHost) || defaults.instagramCheck.apiHost
+      : defaults.instagramCheck.apiHost;
+
+  const normalizedIgKey =
+    ig.apiKey === ''
+      ? ''
+      : typeof ig.apiKey === 'string' && ig.apiKey.trim().length > 0
+      ? ig.apiKey.trim().slice(0, 256)
+      : defaults.instagramCheck.apiKey;
 
   return {
     smm: {
@@ -1092,6 +1131,13 @@ function mergeSettings(raw: any): PersistedSettings {
         String(wa.message ?? defaults.whatsapp.message).trim().slice(0, 400) ||
         DEFAULT_WHATSAPP_MESSAGE,
     },
+    instagramCheck: {
+      enabled:
+        ig.enabled !== undefined ? Boolean(ig.enabled) : defaults.instagramCheck.enabled,
+      apiHost: normalizedIgHost,
+      apiKey: normalizedIgKey,
+      ...(ig.lastTestedAt ? { lastTestedAt: Number(ig.lastTestedAt) } : {}),
+    },
     ...(packages ? { packages } : {}),
     updatedAt: String(raw?.updatedAt || new Date().toISOString()),
   };
@@ -1122,10 +1168,14 @@ export async function dbGetSettings(): Promise<{
               lastTestedAt: row.smm_last_tested_at ? Number(row.smm_last_tested_at) : undefined,
             },
             infinitepay: row.infinitepay_config || {},
-            whatsapp: {
+              whatsapp: {
               number: row.whatsapp_number,
               message: row.whatsapp_message,
             },
+            instagramCheck:
+              row.instagram_check_config && Object.keys(row.instagram_check_config).length > 0
+                ? row.instagram_check_config
+                : row.admin_config?.instagramCheck || {},
             packages: row.packages_config,
             updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : undefined,
           }),
@@ -1165,6 +1215,10 @@ export async function dbGetSettings(): Promise<{
                 number: data.whatsapp_number,
                 message: data.whatsapp_message,
               },
+              instagramCheck:
+                data.instagram_check_config && Object.keys(data.instagram_check_config).length > 0
+                  ? data.instagram_check_config
+                  : data.admin_config?.instagramCheck || {},
               packages: data.packages_config,
               updatedAt: data.updated_at,
             }),
@@ -1194,6 +1248,7 @@ export async function dbSaveSettings(
     smm: Partial<PersistedSettings['smm']>;
     infinitepay: Partial<PersistedSettings['infinitepay']>;
     whatsapp: Partial<PersistedSettings['whatsapp']>;
+    instagramCheck: Partial<PersistedSettings['instagramCheck']>;
     packages: PersistedPackageItem[];
   }>
 ): Promise<{
@@ -1233,11 +1288,23 @@ export async function dbSaveSettings(
       ...current.whatsapp,
       ...(partial.whatsapp || {}),
     },
+    instagramCheck: {
+      ...current.instagramCheck,
+      ...(partial.instagramCheck || {}),
+      apiKey:
+        partial.instagramCheck?.apiKey === undefined
+          ? current.instagramCheck.apiKey
+          : String(partial.instagramCheck.apiKey).trim(),
+      apiHost:
+        partial.instagramCheck?.apiHost === undefined
+          ? current.instagramCheck.apiHost
+          : String(partial.instagramCheck.apiHost).trim(),
+    },
     ...(nextPackages ? { packages: nextPackages } : {}),
     updatedAt: new Date().toISOString(),
   });
 
-  // Allow explicitly clearing apiKey if caller passes empty string ''
+  // Allow explicitly clearing apiKey/apiHost if caller passes empty string ''
   if (partial.smm && partial.smm.apiKey === '') {
     merged.smm.apiKey = '';
   }
@@ -1246,6 +1313,12 @@ export async function dbSaveSettings(
   }
   if (partial.infinitepay && partial.infinitepay.webhookSecret === '') {
     merged.infinitepay.webhookSecret = '';
+  }
+  if (partial.instagramCheck && partial.instagramCheck.apiKey === '') {
+    merged.instagramCheck.apiKey = '';
+  }
+  if (partial.instagramCheck && partial.instagramCheck.apiHost === '') {
+    merged.instagramCheck.apiHost = '';
   }
 
   let dbWarning = currentRes.dbWarning;
@@ -1256,8 +1329,8 @@ export async function dbSaveSettings(
       await pool.query(
         `INSERT INTO app_settings (
            id, smm_api_url, smm_api_key, smm_enabled, smm_balance, smm_currency, smm_last_tested_at,
-           infinitepay_config, whatsapp_number, whatsapp_message, packages_config, updated_at
-         ) VALUES ('primary', $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10::jsonb, NOW())
+           infinitepay_config, whatsapp_number, whatsapp_message, instagram_check_config, packages_config, updated_at
+         ) VALUES ('primary', $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10::jsonb, $11::jsonb, NOW())
          ON CONFLICT (id) DO UPDATE SET
            smm_api_url = EXCLUDED.smm_api_url,
            smm_api_key = EXCLUDED.smm_api_key,
@@ -1268,6 +1341,7 @@ export async function dbSaveSettings(
            infinitepay_config = EXCLUDED.infinitepay_config,
            whatsapp_number = EXCLUDED.whatsapp_number,
            whatsapp_message = EXCLUDED.whatsapp_message,
+           instagram_check_config = EXCLUDED.instagram_check_config,
            packages_config = COALESCE(EXCLUDED.packages_config, app_settings.packages_config),
            updated_at = NOW()`,
         [
@@ -1280,6 +1354,7 @@ export async function dbSaveSettings(
           JSON.stringify(merged.infinitepay),
           merged.whatsapp.number,
           merged.whatsapp.message,
+          JSON.stringify(merged.instagramCheck),
           merged.packages ? JSON.stringify(merged.packages) : null,
         ]
       );
@@ -1304,6 +1379,7 @@ export async function dbSaveSettings(
         infinitepay_config: merged.infinitepay,
         whatsapp_number: merged.whatsapp.number,
         whatsapp_message: merged.whatsapp.message,
+        instagram_check_config: merged.instagramCheck,
         updated_at: merged.updatedAt,
       };
       if (merged.packages) {
@@ -1312,13 +1388,16 @@ export async function dbSaveSettings(
       const { error } = await sb.from('app_settings').upsert([sbPayload]);
       if (!error) return { settings: merged, driver: 'supabase', dbConnected: true };
 
-      if (
-        merged.packages &&
-        partial.packages === undefined &&
-        formatServerError(error, '').toLowerCase().includes('packages_config')
-      ) {
-        const { packages_config: _omit, ...legacyPayload } = sbPayload;
-        const retry = await sb.from('app_settings').upsert([legacyPayload]);
+      const errMsg = formatServerError(error, '').toLowerCase();
+      if (errMsg.includes('instagram_check_config') || errMsg.includes('packages_config')) {
+        const { instagram_check_config: _omitIg, packages_config: _omitPkgs, ...legacyPayload } =
+          sbPayload;
+        const retry = await sb.from('app_settings').upsert([
+          {
+            ...legacyPayload,
+            admin_config: { instagramCheck: merged.instagramCheck },
+          },
+        ]);
         if (!retry.error) return { settings: merged, driver: 'supabase', dbConnected: true };
       }
 

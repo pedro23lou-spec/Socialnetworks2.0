@@ -3,6 +3,7 @@ import { AlertCircle, RefreshCw } from 'lucide-react';
 import {
   PackageItem,
   InfinitePayConfig,
+  InstagramCheckConfig,
   Pedido,
   SmmConfig,
   SupabaseConfig,
@@ -26,7 +27,9 @@ import {
 } from '../services/supabaseService';
 import {
   BackendStorageDriver,
+  DEFAULT_INSTAGRAM_CHECK_CONFIG,
   fetchAdminSettingsFromServer,
+  fetchPublicStoreSettings,
   saveAdminSettingsToServer,
 } from '../services/settingsService';
 import { getAdminAuthHeaders } from '../services/adminTokenStore';
@@ -57,6 +60,7 @@ interface AdminPanelProps {
   onUpdateInfinitePayConfig: (config: InfinitePayConfig) => void;
   whatsappConfig: WhatsAppConfig;
   onUpdateWhatsappConfig: (config: WhatsAppConfig) => void;
+  onUpdateInstagramCheckEnabled?: (enabled: boolean) => void;
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -73,6 +77,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onUpdateInfinitePayConfig,
   whatsappConfig,
   onUpdateWhatsappConfig,
+  onUpdateInstagramCheckEnabled,
 }) => {
   const { showToast } = useToast();
 
@@ -125,6 +130,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // SMM, GATEWAY & WHATSAPP CONFIG (PERSISTED IN DB)
   // ==========================================
   const [smmConfig, setSmmConfig] = useState<SmmConfig>(getSavedSmmConfig);
+  const [instagramCheckConfig, setInstagramCheckConfig] = useState<InstagramCheckConfig>(
+    DEFAULT_INSTAGRAM_CHECK_CONFIG
+  );
   const [isCheckingBalance, setIsCheckingBalance] = useState(false);
   const [storageDriver, setStorageDriver] = useState<BackendStorageDriver | undefined>(undefined);
   const [dbConnected, setDbConnected] = useState<boolean | undefined>(undefined);
@@ -181,6 +189,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
         if (res.settings.whatsapp && typeof res.settings.whatsapp === 'object') {
           onUpdateWhatsappConfig(res.settings.whatsapp);
+        }
+        if (res.settings.instagramCheck && typeof res.settings.instagramCheck === 'object') {
+          setInstagramCheckConfig(res.settings.instagramCheck);
+          void fetchPublicStoreSettings().then((pub) => {
+            if (pub) {
+              onUpdateInstagramCheckEnabled?.(pub.instagramCheckEnabled === true);
+            } else {
+              onUpdateInstagramCheckEnabled?.(
+                res.settings!.instagramCheck.enabled !== false &&
+                  Boolean(res.settings!.instagramCheck.apiKey)
+              );
+            }
+          });
         }
         if (Array.isArray(res.settings.packages) && res.settings.packages.length > 0) {
           onSyncPackagesFromServer?.(res.settings.packages);
@@ -316,6 +337,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } else {
       showToast(
         `Salvo localmente, mas falhou ao gravar no banco: ${formatError(res.error, 'erro desconhecido')}`,
+        'error'
+      );
+    }
+  };
+
+  const handleSaveInstagramCheckConfig = async (newConfig: InstagramCheckConfig) => {
+    setInstagramCheckConfig(newConfig);
+    const res = await saveAdminSettingsToServer({ instagramCheck: newConfig });
+    if (res.requiresReauth) {
+      onRequireReauth?.();
+      return;
+    }
+    if (res.success) {
+      if (res.storageDriver) setStorageDriver(res.storageDriver);
+      if (typeof res.dbConnected === 'boolean') setDbConnected(res.dbConnected);
+      setDbWarning(res.dbWarning ? formatError(res.dbWarning, '') : undefined);
+      const savedIg = res.settings?.instagramCheck || newConfig;
+      setInstagramCheckConfig(savedIg);
+      void fetchPublicStoreSettings().then((pub) => {
+        if (pub) {
+          onUpdateInstagramCheckEnabled?.(pub.instagramCheckEnabled === true);
+        } else {
+          onUpdateInstagramCheckEnabled?.(
+            savedIg.enabled !== false && Boolean(savedIg.apiKey)
+          );
+        }
+      });
+      showToast(
+        `Verificação de perfil salva no ${storageDriverLabel(res.storageDriver)}!`,
+        'success'
+      );
+    } else {
+      showToast(
+        `Falha ao salvar verificação no banco: ${formatError(res.error, 'erro desconhecido')}`,
         'error'
       );
     }
@@ -835,6 +890,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             onSaveSmmConfig={handleSaveSmmConfig}
             infinitePayConfig={infinitePayConfig}
             onSaveInfinitePayConfig={handleSaveInfinitePayConfig}
+            instagramCheckConfig={instagramCheckConfig}
+            onSaveInstagramCheckConfig={handleSaveInstagramCheckConfig}
             whatsappConfig={whatsappConfig}
             onSaveWhatsappConfig={handleSaveWhatsappConfig}
             supabaseConfig={supabaseConfig}

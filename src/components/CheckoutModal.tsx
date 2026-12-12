@@ -243,6 +243,7 @@ interface CheckoutModalProps {
   onClose: () => void;
   infinitePayConfig?: InfinitePayConfig;
   whatsappNumber?: string;
+  instagramVerificationEnabled?: boolean;
 }
 
 function cacheOrderLocally(order: Pedido): void {
@@ -277,6 +278,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onClose,
   infinitePayConfig,
   whatsappNumber,
+  instagramVerificationEnabled = false,
 }) => {
   const [step, setStep] = useState<'form' | 'redirecting' | 'success'>('form');
   const [hostedCheckoutUrl, setHostedCheckoutUrl] = useState('');
@@ -321,7 +323,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setFormValidationError(null);
     setCheckoutErrorDetail(null);
 
-    const cachedEntry = getLastVerifiedInstagramEntry();
+    const cachedEntry = instagramVerificationEnabled
+      ? getLastVerifiedInstagramEntry()
+      : null;
     if (cachedEntry) {
       const cachedUsername = cachedEntry.profile.username.replace(/^@+/, '');
       setProfileOrUrl(cachedUsername ? `@${cachedUsername}` : '');
@@ -357,7 +361,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
     setOrderId(generatedOrderId);
     setOrderKey(generatedKey);
-  }, [isOpen, packageItem?.id]);
+  }, [isOpen, packageItem?.id, instagramVerificationEnabled]);
 
   // Silent real-time payment status polling (runs every 3s in background without toasts)
   useEffect(() => {
@@ -460,6 +464,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   const handleVerifyProfile = async () => {
+    if (!instagramVerificationEnabled) {
+      return;
+    }
     if (verifyInFlightRef.current || isVerifyingProfile) {
       return;
     }
@@ -614,11 +621,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   const trimmedTarget = profileOrUrl.trim();
-  const resolvedProfileHandle = verifiedProfile
-    ? `@${verifiedProfile.username}`
-    : formatInstagramTarget(trimmedTarget).display;
+  const parsedDirectTarget = formatInstagramTarget(trimmedTarget);
+  const isDirectTargetValid = Boolean(
+    parsedDirectTarget.link && parsedDirectTarget.display.replace(/^@+/, '').trim().length >= 2
+  );
+  const resolvedProfileHandle =
+    instagramVerificationEnabled && verifiedProfile
+      ? `@${verifiedProfile.username}`
+      : parsedDirectTarget.display;
 
-  const targetHandleDisplay = isFollowers
+  const targetHandleDisplay = !instagramVerificationEnabled
+    ? parsedDirectTarget.display
+    : isFollowers
     ? resolvedProfileHandle
     : selectedPostUrls.length === 1
     ? selectedPostUrls[0]
@@ -631,9 +645,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     ? true
     : splitInfo.allocations.length > 0 && !splitInfo.isBelowMinimum;
 
-  const canProceedToBuy = Boolean(
-    hasPublicVerifiedProfile && hasValidPostSelection && whatsapp.length >= 14
+  const shouldSendSelectedPosts = Boolean(
+    instagramVerificationEnabled && !isFollowers && splitInfo.allocations.length > 0
   );
+
+  const canProceedToBuy = instagramVerificationEnabled
+    ? Boolean(hasPublicVerifiedProfile && hasValidPostSelection && whatsapp.length >= 14)
+    : Boolean(isDirectTargetValid && whatsapp.length >= 14);
   const formattedPrice = packageItem.price.toFixed(2).replace('.', ',');
 
   // Form Submit: Persists pending order first, generates exact-amount InfinitePay checkout link,
@@ -643,34 +661,43 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setFormValidationError(null);
     setCheckoutErrorDetail(null);
 
-    if (!trimmedTarget) {
-      setFormValidationError('Por favor, informe seu @perfil no Instagram e clique em Verificar.');
-      return;
-    }
-
-    if (!verifiedProfile) {
-      setFormValidationError('Clique em "Verificar" para confirmar seu perfil público antes do pagamento.');
-      return;
-    }
-
-    if (verifiedProfile.is_private) {
-      setFormValidationError(
-        'Perfil privado bloqueado: deixe sua conta pública no Instagram e clique em Verificar novamente para continuar.'
-      );
-      return;
-    }
-
-    if (!isFollowers) {
-      if (splitInfo.allocations.length === 0) {
-        setFormValidationError('Selecione ao menos 1 publicação para receber as entregas.');
+    if (instagramVerificationEnabled) {
+      if (!trimmedTarget) {
+        setFormValidationError('Por favor, informe seu @perfil no Instagram e clique em Verificar.');
         return;
       }
-      if (splitInfo.isBelowMinimum) {
+
+      if (!verifiedProfile) {
+        setFormValidationError('Clique em "Verificar Perfil" para confirmar seu perfil público antes do pagamento.');
+        return;
+      }
+
+      if (verifiedProfile.is_private) {
         setFormValidationError(
-          `Quantidade por publicação abaixo do mínimo (${minPerPost} ${unitLabel}). Selecione menos publicações.`
+          'Perfil privado bloqueado: deixe sua conta pública no Instagram e clique em Verificar novamente para continuar.'
         );
         return;
       }
+
+      if (!isFollowers) {
+        if (splitInfo.allocations.length === 0) {
+          setFormValidationError('Selecione ao menos 1 publicação para receber as entregas.');
+          return;
+        }
+        if (splitInfo.isBelowMinimum) {
+          setFormValidationError(
+            `Quantidade por publicação abaixo do mínimo (${minPerPost} ${unitLabel}). Selecione menos publicações.`
+          );
+          return;
+        }
+      }
+    } else if (!isDirectTargetValid) {
+      setFormValidationError(
+        isFollowers
+          ? 'Por favor, informe seu @perfil ou link do Instagram.'
+          : 'Por favor, informe o link da publicação ou seu @perfil no Instagram.'
+      );
+      return;
     }
 
     if (whatsapp.length < 14) {
@@ -713,7 +740,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       checkout_id: orderId,
       transaction_id: orderId,
       service_id: serviceId,
-      ...(!isFollowers && splitInfo.allocations.length > 0
+      ...(shouldSendSelectedPosts
         ? { selected_posts: splitInfo.allocations }
         : {}),
       data_hora: new Date().toLocaleString('pt-BR'),
@@ -746,7 +773,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           package_name: packageItem.name,
           pacote_categoria: packageItem.category,
           quantity: packageItem.quantity,
-          ...(!isFollowers && splitInfo.allocations.length > 0
+          ...(shouldSendSelectedPosts
             ? { selected_posts: splitInfo.allocations }
             : {}),
           customer: {
@@ -842,7 +869,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       status_smm: serverOrder?.status_smm || 'Pendente',
       order_id_fornecedor: serverOrder?.order_id_fornecedor,
       smm_order_id: serverOrder?.smm_order_id,
-      ...(!isFollowers && splitInfo.allocations.length > 0
+      ...(shouldSendSelectedPosts
         ? { selected_posts: splitInfo.allocations }
         : {}),
       data_hora: new Date().toLocaleString('pt-BR'),
@@ -919,10 +946,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
 
               <form onSubmit={handleGeneratePix} className="space-y-4">
-                {/* Field 1: Instagram Username + Verification Button */}
+                {/* Field 1: Instagram Username (+ optional Verification Button when enabled) */}
                 <div className="space-y-2">
                   <label className="block text-xs font-bold text-slate-200 uppercase tracking-wider">
-                    Seu @Perfil no Instagram <span className="text-emerald-400">*</span>
+                    {instagramVerificationEnabled
+                      ? 'Seu @Perfil no Instagram'
+                      : isFollowers
+                      ? 'Seu @Perfil ou Link do Instagram'
+                      : 'Link da Publicação ou @Perfil no Instagram'}{' '}
+                    <span className="text-emerald-400">*</span>
                   </label>
 
                   <div className="flex flex-col sm:flex-row gap-2">
@@ -936,57 +968,74 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         value={profileOrUrl}
                         onChange={(e) => handleTargetInputChange(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !verifiedProfile) {
+                          if (instagramVerificationEnabled && e.key === 'Enter' && !verifiedProfile) {
                             e.preventDefault();
                           }
                         }}
-                        placeholder="@seu_perfil (ex: @anaclara.oficial)"
+                        placeholder={
+                          instagramVerificationEnabled
+                            ? '@seu_perfil (ex: @anaclara.oficial)'
+                            : isFollowers
+                            ? '@seu_perfil ou https://instagram.com/seu_perfil'
+                            : 'https://instagram.com/p/... ou @seu_perfil'
+                        }
                         className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-sm focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-colors"
                       />
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => void handleVerifyProfile()}
-                      disabled={isVerifyingProfile || !trimmedTarget}
-                      className={`inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${
-                        isVerifyingProfile || !trimmedTarget
-                          ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
-                          : verifiedProfile && !verifiedProfile.is_private
-                          ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30'
-                          : 'bg-purple-600 hover:bg-purple-500 text-white shadow-md shadow-purple-950/40'
-                      }`}
-                    >
-                      {isVerifyingProfile ? (
-                        <>
-                          <div className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
-                          <span>Verificando...</span>
-                        </>
-                      ) : verifiedProfile && !verifiedProfile.is_private ? (
-                        <>
-                          <CheckCircle2 className="w-4 h-4" />
-                          <span>Verificado</span>
-                        </>
-                      ) : (
-                        <>
-                          <Search className="w-3.5 h-3.5" />
-                          <span>Verificar Perfil</span>
-                        </>
-                      )}
-                    </button>
+                    {instagramVerificationEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => void handleVerifyProfile()}
+                        disabled={isVerifyingProfile || !trimmedTarget}
+                        className={`inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${
+                          isVerifyingProfile || !trimmedTarget
+                            ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
+                            : verifiedProfile && !verifiedProfile.is_private
+                            ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30'
+                            : 'bg-purple-600 hover:bg-purple-500 text-white shadow-md shadow-purple-950/40'
+                        }`}
+                      >
+                        {isVerifyingProfile ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                            <span>Verificando...</span>
+                          </>
+                        ) : verifiedProfile && !verifiedProfile.is_private ? (
+                          <>
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Verificado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Search className="w-3.5 h-3.5" />
+                            <span>Verificar Perfil</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
 
-                  {!verifiedProfile && !profileError && (
+                  {instagramVerificationEnabled ? (
+                    !verifiedProfile &&
+                    !profileError && (
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        {isFollowers
+                          ? 'Digite seu @ e clique em "Verificar Perfil" para confirmar que a conta está pública.'
+                          : 'Digite seu @ e clique em "Verificar Perfil" para carregar suas publicações e dividir as entregas.'}
+                      </p>
+                    )
+                  ) : (
                     <p className="text-xs text-slate-400 leading-relaxed">
                       {isFollowers
-                        ? 'Digite seu @ e clique em "Verificar Perfil" para confirmar que a conta está pública.'
-                        : 'Digite seu @ e clique em "Verificar Perfil" para carregar suas publicações e dividir as entregas.'}
+                        ? 'Informe seu @usuário ou link do perfil público para receber os seguidores.'
+                        : 'Cole o link da publicação/Reel ou informe seu @perfil público para receber as entregas.'}
                     </p>
                   )}
                 </div>
 
                 {/* Profile lookup error */}
-                {profileError && (
+                {instagramVerificationEnabled && profileError && (
                   <div
                     role="alert"
                     className="p-3.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2.5"
@@ -999,7 +1048,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 )}
 
                 {/* Verified Profile Card */}
-                {verifiedProfile && (
+                {instagramVerificationEnabled && verifiedProfile && (
                   <div
                     className={`p-3.5 rounded-xl border space-y-3 ${
                       verifiedProfile.is_private

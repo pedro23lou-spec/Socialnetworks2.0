@@ -3,6 +3,7 @@ import { dbGetSettings, dbSaveSettings, sanitizePackagesList } from '../server-l
 import {
   formatServerError,
   getQueryParam,
+  normalizeRapidApiHostInput,
   parseBody,
   sanitizeInfinitePayHandle,
   sanitizeInfinitePayKey,
@@ -26,6 +27,12 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       const { settings, driver, dbConnected, dbWarning } = await dbGetSettings();
 
       if (scope === 'public') {
+        const effectiveIgKey = String(
+          settings.instagramCheck?.apiKey || process.env.RAPIDAPI_KEY || ''
+        ).trim();
+        const isIgVerificationActive =
+          settings.instagramCheck?.enabled !== false && Boolean(effectiveIgKey);
+
         return sendJson(res, 200, {
           success: true,
           whatsapp: {
@@ -36,6 +43,10 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
             handle: settings.infinitepay.handle,
             merchantName: settings.infinitepay.merchantName,
             enabled: settings.infinitepay.enabled,
+          },
+          instagramCheck: {
+            enabled: isIgVerificationActive,
+            configured: Boolean(effectiveIgKey),
           },
           ...(Array.isArray(settings.packages) && settings.packages.length > 0
             ? { packages: settings.packages }
@@ -162,6 +173,37 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
           waPatch.message = String(body.whatsapp.message || '').trim().slice(0, 400);
         }
         patch.whatsapp = waPatch;
+      }
+
+      if (body.instagramCheck && typeof body.instagramCheck === 'object') {
+        const ig = body.instagramCheck;
+        const igPatch: Record<string, any> = {};
+        if (ig.enabled !== undefined) {
+          igPatch.enabled = Boolean(ig.enabled);
+        }
+        if (ig.apiHost !== undefined) {
+          const rawHost = String(ig.apiHost || '').trim();
+          if (rawHost === '') {
+            igPatch.apiHost = '';
+          } else {
+            const normalizedHost = normalizeRapidApiHostInput(rawHost);
+            if (!normalizedHost) {
+              return sendJson(res, 400, {
+                success: false,
+                error:
+                  'Link / Host da API de verificação inválido. Informe um domínio ou URL HTTPS público válido (ex: instagram-scraper-api2.p.rapidapi.com).',
+              });
+            }
+            igPatch.apiHost = normalizedHost;
+          }
+        }
+        if (ig.apiKey !== undefined) {
+          igPatch.apiKey = String(ig.apiKey || '').trim().slice(0, 256);
+        }
+        if (ig.lastTestedAt !== undefined) {
+          igPatch.lastTestedAt = Number(ig.lastTestedAt) || Date.now();
+        }
+        patch.instagramCheck = igPatch;
       }
 
       if (body.packages !== undefined) {

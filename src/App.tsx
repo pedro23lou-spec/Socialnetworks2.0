@@ -178,8 +178,13 @@ function MainApp() {
     }
   }, [infinitePayConfig]);
 
-  // WhatsApp support config state (hydrated from public DB settings)
+  // Admin Session & Route Detection (/adm - case-insensitive)
+  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(() => hasValidAdminSession());
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => isAdmRoutePath());
+
+  // WhatsApp support & Instagram check config state (hydrated from public DB settings)
   const [whatsappConfig, setWhatsappConfig] = useState<WhatsAppConfig>(getSavedWhatsAppConfig);
+  const [instagramCheckEnabled, setInstagramCheckEnabled] = useState<boolean>(false);
   const [publicDbStatus, setPublicDbStatus] = useState<LoginDbStatus | null>(null);
 
   const handleUpdateWhatsappConfig = (next: WhatsAppConfig) => {
@@ -187,7 +192,7 @@ function MainApp() {
     saveWhatsAppConfigLocal(next);
   };
 
-  // Load non-secret public storefront settings (WhatsApp number/message & InfinitePay handle)
+  // Load non-secret public storefront settings (WhatsApp, InfinitePay handle & Instagram verification switch)
   useEffect(() => {
     let active = true;
     fetchPublicStoreSettings()
@@ -198,6 +203,7 @@ function MainApp() {
           storageDriver: pub.storageDriver,
           warning: pub.dbWarning,
         });
+        setInstagramCheckEnabled(pub.instagramCheckEnabled === true);
         if (pub.whatsapp && typeof pub.whatsapp === 'object') {
           setWhatsappConfig(pub.whatsapp);
         }
@@ -224,7 +230,7 @@ function MainApp() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isAdminRoute]);
 
   // Customer Success Page Route Detection (/sucesso?order_id=... or ?order_nsu=...)
   const [isSuccessRoute, setIsSuccessRoute] = useState<boolean>(() => {
@@ -241,12 +247,6 @@ function MainApp() {
     }
     return false;
   });
-
-  // Admin Session Authentication (stored in sessionStorage so closing the tab expires it)
-  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(() => hasValidAdminSession());
-
-  // Exclusive Admin Route Detection (/adm - case-insensitive)
-  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => isAdmRoutePath());
 
   // Route listener for popstate & client path updates
   useEffect(() => {
@@ -424,6 +424,7 @@ function MainApp() {
             onUpdateInfinitePayConfig={setInfinitePayConfig}
             whatsappConfig={whatsappConfig}
             onUpdateWhatsappConfig={handleUpdateWhatsappConfig}
+            onUpdateInstagramCheckEnabled={setInstagramCheckEnabled}
           />
         </div>
       </ErrorBoundary>
@@ -489,6 +490,7 @@ function MainApp() {
         onClose={handleCloseCheckout}
         infinitePayConfig={infinitePayConfig}
         whatsappNumber={whatsappConfig.number}
+        instagramVerificationEnabled={instagramCheckEnabled}
       />
 
       {/* Botão Flutuante do WhatsApp com balão temporário "Chamar suporte" */}
