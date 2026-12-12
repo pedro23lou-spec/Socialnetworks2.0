@@ -176,6 +176,69 @@ async function fetchRapidApiJson(
   }
 }
 
+function isPlainObject(val: unknown): val is Record<string, any> {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+function extractLooterUserObject(payload: any): Record<string, any> | null {
+  if (!isPlainObject(payload)) return null;
+  if (payload.status === false && !payload.username && !payload.data?.username) {
+    return null;
+  }
+
+  const candidates = [
+    payload?.data?.user,
+    payload?.user,
+    payload?.data,
+    payload,
+  ];
+
+  for (const candidate of candidates) {
+    if (!isPlainObject(candidate)) continue;
+    const hasIdentity = Boolean(
+      (typeof candidate.username === 'string' && candidate.username.trim()) ||
+        candidate.id ||
+        candidate.pk ||
+        candidate.profile_pic_url ||
+        candidate.profile_pic_url_hd ||
+        candidate.edge_owner_to_timeline_media
+    );
+    if (hasIdentity) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+function extractPostsArrayFromPayload(payload: any, userObj?: any): unknown[] {
+  const candidates = [
+    userObj?.edge_owner_to_timeline_media?.edges,
+    payload?.edge_owner_to_timeline_media?.edges,
+    payload?.data?.edge_owner_to_timeline_media?.edges,
+    payload?.user?.edge_owner_to_timeline_media?.edges,
+    payload?.data?.user?.edge_owner_to_timeline_media?.edges,
+    userObj?.items,
+    userObj?.posts,
+    payload?.response?.body?.items,
+    payload?.data?.items,
+    payload?.data?.posts,
+    payload?.data?.edges,
+    payload?.data?.data?.items,
+    payload?.data?.data?.edges,
+    payload?.items,
+    payload?.posts,
+    payload?.edges,
+  ];
+
+  for (const arr of candidates) {
+    if (Array.isArray(arr) && arr.length > 0) {
+      return arr;
+    }
+  }
+  return [];
+}
+
 function normalizeRawPostItem(rawInput: any): InstagramPostItem | null {
   const item = rawInput?.node && typeof rawInput.node === 'object' ? rawInput.node : rawInput;
   if (!item || typeof item !== 'object') return null;
@@ -184,17 +247,21 @@ function normalizeRawPostItem(rawInput: any): InstagramPostItem | null {
   const isVideo = Boolean(
     item.is_video === true ||
       item.media_type === 2 ||
+      item.media_type === 'VIDEO' ||
       item.product_type === 'clips' ||
+      item.is_reel === true ||
       item.video_url ||
+      (Array.isArray(item.video_versions) && item.video_versions.length > 0) ||
       item.__typename === 'GraphVideo'
   );
 
   let postUrl = '';
-  const candidateUrl = String(item.url || item.permalink || '').trim();
+  const candidateUrl = String(item.url || item.permalink || item.link || '').trim();
   if (/^https?:\/\/(www\.)?(instagram\.com|instagr\.am)\//i.test(candidateUrl)) {
     postUrl = candidateUrl;
   } else if (shortcode && /^[a-zA-Z0-9_-]{3,40}$/.test(shortcode)) {
-    const segment = item.product_type === 'clips' ? 'reel' : 'p';
+    const isReel = item.product_type === 'clips' || item.is_reel === true || item.media_type === 'REEL';
+    const segment = isReel ? 'reel' : 'p';
     postUrl = `https://www.instagram.com/${segment}/${shortcode}/`;
   }
 
@@ -204,10 +271,16 @@ function normalizeRawPostItem(rawInput: any): InstagramPostItem | null {
     item.thumbnail_url ||
       item.display_url ||
       item.thumbnail_src ||
+      item.image_url ||
+      item.cover_media?.cropped_image_version?.url ||
       item.image_versions2?.candidates?.[0]?.url ||
+      item.display_resources?.[item.display_resources.length - 1]?.src ||
+      item.display_resources?.[0]?.src ||
       item.carousel_media?.[0]?.image_versions2?.candidates?.[0]?.url ||
       item.carousel_media?.[0]?.thumbnail_url ||
       item.carousel_media?.[0]?.display_url ||
+      item.edge_sidecar_to_children?.edges?.[0]?.node?.display_url ||
+      item.edge_sidecar_to_children?.edges?.[0]?.node?.thumbnail_src ||
       ''
   ).trim();
 
@@ -412,6 +485,8 @@ export async function handleInstagramCheck(req: ServerlessReq, res: ServerlessRe
     }
 
     const isRocketApi = rapidApiHost.includes('rocketapi');
+    const isInstagramLooter =
+      rapidApiHost.includes('instagram-looter') || rapidApiHost.includes('looter');
 
     let userObj: any = null;
     let rawPostCandidates: unknown[] = [];
@@ -481,13 +556,114 @@ export async function handleInstagramCheck(req: ServerlessReq, res: ServerlessRe
             body: { id: Number(userId) || String(userId), count: 12 },
           }
         );
-        const fetchedItems =
-          mediaRes.data?.response?.body?.items ||
-          mediaRes.data?.items ||
-          mediaRes.data?.data?.items ||
-          [];
-        if (Array.isArray(fetchedItems) && fetchedItems.length > 0) {
+        const fetchedItems = extractPostsArrayFromPayload(mediaRes.data, null);
+        if (fetchedItems.length > 0) {
           rawPostCandidates = fetchedItems;
+        }
+      }
+    } else if (isInstagramLooter) {
+      // Instagram Looter (instagram-looter2.p.rapidapi.com)
+      const profileEndpoints = [
+        `https://${rapidApiHost}/profile?username=${encodeURIComponent(username)}`,
+        `https://${rapidApiHost}/user-info?username=${encodeURIComponent(username)}`,
+        `https://${rapidApiHost}/profile2?username=${encodeURIComponent(username)}`,
+      ];
+
+      let infoRes: { ok: boolean; status: number; data: any; error?: string } | null = null;
+      let explicitUserNotFound = false;
+
+      for (const endpointUrl of profileEndpoints) {
+        const attempt = await fetchRapidApiJson(endpointUrl, {
+          method: 'GET',
+          rapidApiKey,
+          rapidApiHost,
+        });
+        infoRes = attempt;
+
+        if (attempt.error) {
+          return sendJson(res, attempt.status || 502, {
+            success: false,
+            error: attempt.error,
+          });
+        }
+
+        if (attempt.status === 401 || attempt.status === 403) {
+          return sendJson(res, 502, {
+            success: false,
+            error: 'Chave RAPIDAPI_KEY recusada pelo provedor de consulta.',
+          });
+        }
+
+        if (attempt.status === 429) {
+          return sendJson(res, 429, {
+            success: false,
+            error: 'Limite de consultas atingido no momento. Tente novamente em instantes.',
+          });
+        }
+
+        const candidateUser = extractLooterUserObject(attempt.data);
+        if (candidateUser) {
+          userObj = candidateUser;
+          break;
+        }
+
+        const upstreamMsg = String(
+          attempt.data?.message || attempt.data?.detail || attempt.data?.error || ''
+        ).toLowerCase();
+        const isEndpointMissing =
+          upstreamMsg.includes('endpoint') ||
+          upstreamMsg.includes('route') ||
+          upstreamMsg.includes('no api');
+        if (
+          !isEndpointMissing &&
+          (upstreamMsg.includes('user not found') ||
+            upstreamMsg.includes('username not found') ||
+            upstreamMsg.includes('no user found') ||
+            upstreamMsg.includes('user does not exist') ||
+            upstreamMsg.includes('doesn\'t exist') ||
+            upstreamMsg.includes('não encontrado') ||
+            (attempt.data?.status === false && upstreamMsg.includes('not found')))
+        ) {
+          explicitUserNotFound = true;
+          break;
+        }
+      }
+
+      if (explicitUserNotFound || !userObj) {
+        return sendJson(res, 404, {
+          success: false,
+          error: `Perfil @${username} não encontrado no Instagram. Verifique se o @ está correto.`,
+        });
+      }
+
+      rawPostCandidates = extractPostsArrayFromPayload(infoRes?.data, userObj);
+
+      const isPrivate = Boolean(userObj.is_private);
+      const resolvedHandle = String(userObj.username || username).trim().replace(/^@+/, '');
+      const userId = userObj.id || userObj.pk;
+
+      if (!isPrivate && rawPostCandidates.length === 0) {
+        const postsEndpoints = [
+          `https://${rapidApiHost}/user-posts?username=${encodeURIComponent(resolvedHandle)}`,
+          ...(userId
+            ? [`https://${rapidApiHost}/user-feeds?id=${encodeURIComponent(String(userId))}&count=12`]
+            : []),
+        ];
+
+        for (const postsUrl of postsEndpoints) {
+          const postsRes = await fetchRapidApiJson(postsUrl, {
+            method: 'GET',
+            rapidApiKey,
+            rapidApiHost,
+          });
+          if (postsRes.status === 401 || postsRes.status === 403 || postsRes.status === 429) {
+            break;
+          }
+          const fetchedItems = extractPostsArrayFromPayload(postsRes.data, null);
+          if (fetchedItems.length > 0) {
+            rawPostCandidates = fetchedItems;
+            break;
+          }
         }
       }
     } else {
@@ -567,13 +743,8 @@ export async function handleInstagramCheck(req: ServerlessReq, res: ServerlessRe
           );
         }
 
-        const fetchedItems =
-          postsRes.data?.data?.items ||
-          postsRes.data?.items ||
-          postsRes.data?.data?.posts ||
-          postsRes.data?.posts ||
-          [];
-        if (Array.isArray(fetchedItems)) {
+        const fetchedItems = extractPostsArrayFromPayload(postsRes.data, null);
+        if (fetchedItems.length > 0) {
           rawPostCandidates = fetchedItems;
         }
       }
@@ -585,15 +756,18 @@ export async function handleInstagramCheck(req: ServerlessReq, res: ServerlessRe
 
     const rawAvatar = String(
       userObj.hd_profile_pic_url_info?.url ||
+        userObj.hd_profile_pic_versions?.[0]?.url ||
         userObj.profile_pic_url_hd ||
         userObj.profile_pic_url ||
+        userObj.profile_picture ||
+        userObj.avatar_url ||
         ''
     ).trim();
     const avatarUrl = rawAvatar && isAllowedInstagramMediaUrl(rawAvatar) ? rawAvatar : '';
     const avatarProxyUrl = avatarUrl ? toMediaProxyPath(avatarUrl) : undefined;
 
     const followersCount = Number(
-      userObj.follower_count ?? userObj.edge_followed_by?.count ?? 0
+      userObj.follower_count ?? userObj.followers_count ?? userObj.edge_followed_by?.count ?? 0
     );
 
     const posts = isPrivate ? [] : extractPostList(rawPostCandidates);
