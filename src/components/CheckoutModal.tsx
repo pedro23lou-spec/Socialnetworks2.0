@@ -658,9 +658,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     instagramVerificationEnabled && !isFollowers && splitInfo.allocations.length > 0
   );
 
+  const whatsappDigits = whatsapp.replace(/\D/g, '');
   const canProceedToBuy = instagramVerificationEnabled
-    ? Boolean(hasPublicVerifiedProfile && hasValidPostSelection && whatsapp.length >= 14)
-    : Boolean(isDirectTargetValid && whatsapp.length >= 14);
+    ? Boolean(hasPublicVerifiedProfile && hasValidPostSelection && whatsappDigits.length >= 10)
+    : Boolean(isDirectTargetValid && whatsappDigits.length >= 10);
   const formattedPrice = packageItem.price.toFixed(2).replace('.', ',');
 
   // Form Submit: Persists pending order first, generates exact-amount InfinitePay checkout link,
@@ -709,7 +710,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       return;
     }
 
-    if (whatsapp.length < 14) {
+    if (whatsappDigits.length < 10) {
       setFormValidationError('Por favor, informe um WhatsApp válido com DDD.');
       return;
     }
@@ -1184,7 +1185,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           </div>
                         ) : (
                           <>
-                            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-64 overflow-y-auto pr-1">
+                            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 items-start max-h-64 overflow-y-auto pr-1">
                               {fetchedPosts.map((post) => {
                                 const selectedIdx = selectedPostUrls.indexOf(post.url);
                                 const isSelected = selectedIdx >= 0;
@@ -1205,100 +1206,72 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                                     : post.thumbnail_proxy || post.thumbnail;
 
                                 return (
-                                  <button
-                                    key={post.id}
-                                    type="button"
-                                    onClick={() => handleTogglePost(post.url)}
-                                    title={
-                                      isBlockedFromAdding
-                                        ? `Mínimo de ${minPerPost} ${unitLabel} por publicação atingido`
-                                        : isSelected
-                                        ? 'Clique para remover seleção'
-                                        : 'Clique para selecionar publicação'
-                                    }
-                                    className={`relative aspect-square rounded-xl overflow-hidden border-2 transition-all group cursor-pointer bg-slate-900 ${
-                                      isSelected
-                                        ? 'border-emerald-400 ring-2 ring-emerald-400/30'
-                                        : isBlockedFromAdding
-                                        ? 'border-slate-800 opacity-45 hover:border-amber-500/50'
-                                        : 'border-slate-800 hover:border-purple-400/70'
-                                    }`}
-                                  >
-                                    {thumbSrc ? (
-                                      <img
-                                        src={thumbSrc}
-                                        alt="Miniatura da publicação"
-                                        referrerPolicy="no-referrer"
-                                        onError={() => {
-                                          setFailedThumbMap((prev) => ({
-                                            ...prev,
-                                            [post.id]:
-                                              !prev[post.id] && post.thumbnail && post.thumbnail_proxy
-                                                ? 'direct'
-                                                : 'none',
-                                          }));
-                                        }}
-                                        className="w-full h-full object-cover"
-                                      />
-                                    ) : (
-                                      <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-500">
-                                        <ImageIcon className="w-6 h-6" />
-                                      </div>
-                                    )}
+                                  <div key={post.id} className="flex flex-col items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleTogglePost(post.url)}
+                                      title={
+                                        isBlockedFromAdding
+                                          ? `Mínimo de ${minPerPost} ${unitLabel} por publicação atingido`
+                                          : isSelected
+                                          ? 'Clique para remover seleção'
+                                          : 'Clique para selecionar publicação'
+                                      }
+                                      className={`relative w-full aspect-square rounded-xl overflow-hidden border-2 transition-all group cursor-pointer bg-slate-900 ${
+                                        isSelected
+                                          ? 'border-emerald-400 ring-2 ring-emerald-400/30'
+                                          : isBlockedFromAdding
+                                          ? 'border-slate-800 opacity-45 hover:border-amber-500/50'
+                                          : 'border-slate-800 hover:border-purple-400/70'
+                                      }`}
+                                    >
+                                      {thumbSrc ? (
+                                        <img
+                                          src={thumbSrc}
+                                          alt="Miniatura da publicação"
+                                          referrerPolicy="no-referrer"
+                                          onError={() => {
+                                            setFailedThumbMap((prev) => ({
+                                              ...prev,
+                                              [post.id]:
+                                                !prev[post.id] && post.thumbnail && post.thumbnail_proxy
+                                                  ? 'direct'
+                                                  : 'none',
+                                            }));
+                                          }}
+                                          className="w-full h-full object-cover"
+                                        />
+                                      ) : (
+                                        <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-500">
+                                          <ImageIcon className="w-6 h-6" />
+                                        </div>
+                                      )}
 
-                                    {/* Video badge */}
-                                    {post.is_video && (
-                                      <div className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-bold flex items-center gap-0.5">
-                                        <Play className="w-2.5 h-2.5 fill-white" />
-                                        <span>Vídeo</span>
-                                      </div>
-                                    )}
+                                      {/* Video badge */}
+                                      {post.is_video && (
+                                        <div className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-bold flex items-center gap-0.5">
+                                          <Play className="w-2.5 h-2.5 fill-white" />
+                                          <span>Vídeo</span>
+                                        </div>
+                                      )}
 
-                                    {/* Selection check badge */}
-                                    {isSelected && (
-                                      <div className="absolute top-1.5 left-1.5 w-5 h-5 rounded-full bg-emerald-400 text-slate-950 flex items-center justify-center shadow">
-                                        <Check className="w-3.5 h-3.5 stroke-[3]" />
-                                      </div>
-                                    )}
+                                      {/* Selection check badge */}
+                                      {isSelected && (
+                                        <div className="absolute top-1.5 left-1.5 w-5 h-5 rounded-full bg-emerald-400 text-slate-950 flex items-center justify-center shadow">
+                                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                        </div>
+                                      )}
+                                    </button>
 
-                                    {/* Real-time per-post allocation badge */}
+                                    {/* Real-time per-post allocation badge directly below thumbnail */}
                                     {isSelected && allocatedQty > 0 && (
-                                      <div className="absolute inset-x-1 bottom-1 py-0.5 px-1.5 rounded-md bg-slate-950/90 border border-emerald-400/50 text-emerald-300 text-[10px] font-extrabold font-mono text-center truncate">
+                                      <span className="w-full py-0.5 px-2 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-extrabold font-mono text-center truncate">
                                         +{allocatedQty.toLocaleString('pt-BR')}
-                                      </div>
+                                      </span>
                                     )}
-                                  </button>
+                                  </div>
                                 );
                               })}
-                            </div>
-
-                            {/* Real-time division summary */}
-                            <div className="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs flex flex-col gap-1">
-                              {selectedPostUrls.length === 0 ? (
-                                <span className="text-slate-400">
-                                  Toque em uma ou mais miniaturas acima para distribuir{' '}
-                                  <strong className="text-white">
-                                    {packageItem.quantity.toLocaleString('pt-BR')} {unitLabel}
-                                  </strong>
-                                  .
-                                </span>
-                              ) : (
-                                <div className="flex flex-wrap items-center justify-between gap-1">
-                                  <span className="text-slate-300">
-                                    Divisão em tempo real:{' '}
-                                    <strong className="text-emerald-300 font-mono">
-                                      {packageItem.quantity.toLocaleString('pt-BR')} ÷{' '}
-                                      {selectedPostUrls.length} ={' '}
-                                      {splitInfo.perPostBase.toLocaleString('pt-BR')} {unitLabel}/post
-                                    </strong>
-                                  </span>
-                                  {splitInfo.hasRemainder && (
-                                    <span className="text-[11px] text-slate-400">
-                                      (sobra distribuída automaticamente)
-                                    </span>
-                                  )}
-                                </div>
-                              )}
                             </div>
 
                             {postSelectionWarning && (
@@ -1367,15 +1340,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <button
                   type="submit"
                   disabled={!canProceedToBuy || isCreatingCharge}
-                  className={`w-full mt-3 flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl font-extrabold text-sm transition-all ${
+                  className={`w-full mt-3 flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl font-bold text-sm transition-all ${
                     !canProceedToBuy || isCreatingCharge
                       ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed opacity-80'
-                      : 'text-slate-950 bg-gradient-to-r from-emerald-400 via-teal-300 to-green-400 hover:from-emerald-300 hover:to-green-300 shadow-lg shadow-emerald-500/25 active:scale-[0.98] cursor-pointer'
+                      : 'text-white bg-gradient-to-r from-[#10b981] to-emerald-600 hover:from-[#059669] hover:to-emerald-700 border border-emerald-400/40 shadow-lg shadow-emerald-500/30 active:scale-[0.98] cursor-pointer'
                   }`}
                 >
                   {isCreatingCharge ? (
                     <>
-                      <div className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                      <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
                       <span>Gerando cobrança de R$ {formattedPrice}...</span>
                     </>
                   ) : checkoutErrorDetail ? (
