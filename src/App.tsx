@@ -38,6 +38,15 @@ function sanitizeSavedPackages(raw: unknown): PackageItem[] {
         return null;
       }
       const origPrice = Number(item.originalPrice);
+      const minPerPostRaw = Math.round(Number(item.minPerPost));
+      const minPerPost =
+        Number.isFinite(minPerPostRaw) && minPerPostRaw > 0
+          ? minPerPostRaw
+          : category === 'curtidas'
+          ? 50
+          : category === 'views'
+          ? 100
+          : undefined;
       return {
         id,
         category,
@@ -54,6 +63,7 @@ function sanitizeSavedPackages(raw: unknown): PackageItem[] {
           item.serviceId !== undefined && item.serviceId !== null && String(item.serviceId).trim()
             ? String(item.serviceId).trim()
             : '101',
+        ...(minPerPost !== undefined ? { minPerPost } : {}),
         features: Array.isArray(item.features)
           ? item.features.filter((f: unknown): f is string => typeof f === 'string' && f.trim().length > 0)
           : [],

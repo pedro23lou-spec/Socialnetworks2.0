@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { PackageItem, InfinitePayConfig, Pedido } from '../types';
+import { PackageItem, InfinitePayConfig, Pedido, SelectedPostSplit } from '../types';
 import {
   X,
   Check,
@@ -10,6 +10,11 @@ import {
   ShieldCheck,
   AlertCircle,
   RefreshCw,
+  Search,
+  Lock,
+  Play,
+  Image as ImageIcon,
+  CheckCircle2,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { getSavedPedidos, LOCAL_ORDERS_KEY } from '../services/ordersService';
@@ -22,6 +27,215 @@ import {
   sanitizeInfinitePayKey,
   toAmountInCents,
 } from '../utils/infinitePayValidator';
+
+export interface VerifiedInstagramProfile {
+  username: string;
+  full_name: string;
+  avatar_url: string;
+  avatar_proxy_url?: string;
+  is_private: boolean;
+  followers_count?: number;
+}
+
+export interface VerifiedInstagramPost {
+  id: string;
+  url: string;
+  thumbnail: string;
+  thumbnail_proxy?: string;
+  is_video: boolean;
+}
+
+export function computePostSplitDistribution(
+  totalQuantity: number,
+  selectedPosts: VerifiedInstagramPost[],
+  minPerPost: number
+): {
+  maxSelectablePosts: number;
+  perPostBase: number;
+  hasRemainder: boolean;
+  isBelowMinimum: boolean;
+  allocations: SelectedPostSplit[];
+} {
+  const safeTotal = Math.max(1, Math.round(Number(totalQuantity) || 1));
+  const safeMin = Math.max(1, Math.round(Number(minPerPost) || 1));
+  const maxSelectablePosts = Math.max(1, Math.floor(safeTotal / safeMin));
+  const count = selectedPosts.length;
+
+  if (count === 0) {
+    return {
+      maxSelectablePosts,
+      perPostBase: 0,
+      hasRemainder: false,
+      isBelowMinimum: false,
+      allocations: [],
+    };
+  }
+
+  const perPostBase = Math.floor(safeTotal / count);
+  const remainder = safeTotal % count;
+  const allocations: SelectedPostSplit[] = selectedPosts.map((post, idx) => ({
+    url: post.url,
+    quantity: Math.max(1, perPostBase + (idx < remainder ? 1 : 0)),
+    thumbnail: post.thumbnail_proxy || post.thumbnail || undefined,
+    is_video: post.is_video,
+  }));
+
+  return {
+    maxSelectablePosts,
+    perPostBase,
+    hasRemainder: remainder > 0,
+    isBelowMinimum: perPostBase < safeMin,
+    allocations,
+  };
+}
+
+export const INSTAGRAM_CACHE_TTL_MS = 10 * 60 * 1000;
+export const INSTAGRAM_CACHE_PREFIX = 'sn_ig_profile_cache_v1:';
+export const INSTAGRAM_LAST_HANDLE_KEY = 'sn_ig_last_handle_v1';
+
+const RESERVED_IG_SEGMENTS = new Set([
+  'p',
+  'reel',
+  'reels',
+  'tv',
+  'stories',
+  'explore',
+  'accounts',
+  'direct',
+  'directory',
+  'about',
+  'legal',
+  'privacy',
+]);
+
+export interface CachedInstagramEntry {
+  profile: VerifiedInstagramProfile;
+  posts: VerifiedInstagramPost[];
+  cachedAt: number;
+}
+
+export function normalizeInstagramCacheUsername(rawInput: string): string {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return '';
+
+  let candidate = trimmed;
+  if (/^https?:\/\//i.test(trimmed) || /instagram\.com|instagr\.am/i.test(trimmed)) {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    try {
+      const parsed = new URL(withProto);
+      const host = parsed.hostname.toLowerCase();
+      if (!host.endsWith('instagram.com') && !host.endsWith('instagr.am')) {
+        return '';
+      }
+      const segments = parsed.pathname
+        .split('/')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (segments.length === 0 || RESERVED_IG_SEGMENTS.has(segments[0].toLowerCase())) {
+        return '';
+      }
+      candidate = segments[0];
+    } catch {
+      return '';
+    }
+  }
+
+  const cleaned = candidate.replace(/^@+/, '').trim();
+  if (!cleaned || !/^[a-zA-Z0-9._]{1,30}$/.test(cleaned)) {
+    return '';
+  }
+
+  return cleaned.toLowerCase();
+}
+
+export function getCachedInstagramProfile(
+  rawInput: string,
+  now = Date.now()
+): CachedInstagramEntry | null {
+  if (typeof window === 'undefined' || !window.sessionStorage) return null;
+  const normalized = normalizeInstagramCacheUsername(rawInput);
+  if (!normalized) return null;
+
+  const storageKey = `${INSTAGRAM_CACHE_PREFIX}${normalized}`;
+  try {
+    const raw = window.sessionStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedInstagramEntry> | null;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !parsed.profile ||
+      typeof parsed.profile.username !== 'string' ||
+      typeof parsed.cachedAt !== 'number'
+    ) {
+      window.sessionStorage.removeItem(storageKey);
+      return null;
+    }
+    if (now - parsed.cachedAt >= INSTAGRAM_CACHE_TTL_MS) {
+      window.sessionStorage.removeItem(storageKey);
+      return null;
+    }
+
+    const posts = Array.isArray(parsed.posts) ? parsed.posts.slice(0, 12) : [];
+    return {
+      profile: parsed.profile,
+      posts,
+      cachedAt: parsed.cachedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedInstagramProfile(
+  rawInput: string,
+  profile: VerifiedInstagramProfile,
+  posts: VerifiedInstagramPost[],
+  now = Date.now()
+): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+
+  const payload: CachedInstagramEntry = {
+    profile,
+    posts: posts.slice(0, 12),
+    cachedAt: now,
+  };
+
+  const keys = new Set<string>();
+  const resolvedKey = normalizeInstagramCacheUsername(profile.username);
+  const inputKey = normalizeInstagramCacheUsername(rawInput);
+  if (resolvedKey) keys.add(resolvedKey);
+  if (inputKey) keys.add(inputKey);
+
+  try {
+    const serialized = JSON.stringify(payload);
+    for (const k of keys) {
+      window.sessionStorage.setItem(`${INSTAGRAM_CACHE_PREFIX}${k}`, serialized);
+    }
+    const lastHandle = resolvedKey || inputKey;
+    if (lastHandle) {
+      window.sessionStorage.setItem(INSTAGRAM_LAST_HANDLE_KEY, lastHandle);
+    }
+  } catch {
+    // Ignore sessionStorage quota/security errors
+  }
+}
+
+export function getLastVerifiedInstagramEntry(now = Date.now()): CachedInstagramEntry | null {
+  if (typeof window === 'undefined' || !window.sessionStorage) return null;
+  try {
+    const lastHandle = window.sessionStorage.getItem(INSTAGRAM_LAST_HANDLE_KEY);
+    if (!lastHandle) return null;
+    const entry = getCachedInstagramProfile(lastHandle, now);
+    if (!entry) {
+      window.sessionStorage.removeItem(INSTAGRAM_LAST_HANDLE_KEY);
+      return null;
+    }
+    return entry;
+  } catch {
+    return null;
+  }
+}
 
 interface CheckoutModalProps {
   packageItem: PackageItem | null;
@@ -70,6 +284,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [whatsapp, setWhatsapp] = useState('');
   const [email, setEmail] = useState('');
 
+  // Instagram profile check & post selection state
+  const [isVerifyingProfile, setIsVerifyingProfile] = useState(false);
+  const [verifiedProfile, setVerifiedProfile] = useState<VerifiedInstagramProfile | null>(null);
+  const [fetchedPosts, setFetchedPosts] = useState<VerifiedInstagramPost[]>([]);
+  const [selectedPostUrls, setSelectedPostUrls] = useState<string[]>([]);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [postSelectionWarning, setPostSelectionWarning] = useState<string | null>(null);
+  const [avatarUseFallback, setAvatarUseFallback] = useState<'proxy' | 'direct' | 'none'>('proxy');
+  const [failedThumbMap, setFailedThumbMap] = useState<Record<string, 'direct' | 'none'>>({});
+
   const [formValidationError, setFormValidationError] = useState<string | null>(null);
   const [checkoutErrorDetail, setCheckoutErrorDetail] = useState<string | null>(null);
 
@@ -78,29 +302,62 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [orderKey, setOrderKey] = useState('');
   const [isCreatingCharge, setIsCreatingCharge] = useState(false);
   const verifiedRef = useRef(false);
+  const verifyInFlightRef = useRef(false);
 
-  // Reset state on open
+  // Reset state on open / package change & hydrate valid 10-min sessionStorage cache
   useEffect(() => {
-    if (isOpen) {
-      setStep('form');
+    if (!isOpen || !packageItem) return;
+
+    setStep('form');
+    setHostedCheckoutUrl('');
+    setIsCreatingCharge(false);
+    verifiedRef.current = false;
+    verifyInFlightRef.current = false;
+
+    setIsVerifyingProfile(false);
+    setProfileError(null);
+    setPostSelectionWarning(null);
+    setFailedThumbMap({});
+    setFormValidationError(null);
+    setCheckoutErrorDetail(null);
+
+    const cachedEntry = getLastVerifiedInstagramEntry();
+    if (cachedEntry) {
+      const cachedUsername = cachedEntry.profile.username.replace(/^@+/, '');
+      setProfileOrUrl(cachedUsername ? `@${cachedUsername}` : '');
+      setVerifiedProfile(cachedEntry.profile);
+      setFetchedPosts(cachedEntry.posts);
+      setAvatarUseFallback(
+        cachedEntry.profile.avatar_proxy_url
+          ? 'proxy'
+          : cachedEntry.profile.avatar_url
+          ? 'direct'
+          : 'none'
+      );
+      if (
+        !cachedEntry.profile.is_private &&
+        packageItem.category !== 'seguidores' &&
+        cachedEntry.posts.length > 0
+      ) {
+        setSelectedPostUrls([cachedEntry.posts[0].url]);
+      } else {
+        setSelectedPostUrls([]);
+      }
+    } else {
       setProfileOrUrl('');
-      setWhatsapp('');
-      setEmail('');
-      setHostedCheckoutUrl('');
-      setIsCreatingCharge(false);
-      verifiedRef.current = false;
-
-      setFormValidationError(null);
-      setCheckoutErrorDetail(null);
-
-      const randomNum = Math.floor(100000 + Math.random() * 900000);
-      const generatedOrderId = `INF-${randomNum}`;
-      const generatedKey = `KEY-INF-${randomNum}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-
-      setOrderId(generatedOrderId);
-      setOrderKey(generatedKey);
+      setVerifiedProfile(null);
+      setFetchedPosts([]);
+      setSelectedPostUrls([]);
+      setAvatarUseFallback('proxy');
     }
-  }, [isOpen]);
+
+    const randomNum = Math.floor(100000 + Math.random() * 900000);
+    const generatedOrderId = `INF-${randomNum}`;
+    const generatedKey = `KEY-INF-${randomNum}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
+    setOrderId(generatedOrderId);
+    setOrderKey(generatedKey);
+  }, [isOpen, packageItem?.id]);
 
   // Silent real-time payment status polling (runs every 3s in background without toasts)
   useEffect(() => {
@@ -149,11 +406,196 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   const handleTargetInputChange = (val: string) => {
     setProfileOrUrl(val);
+    setVerifiedProfile(null);
+    setFetchedPosts([]);
+    setSelectedPostUrls([]);
+    setProfileError(null);
+    setPostSelectionWarning(null);
     setFormValidationError(null);
     setCheckoutErrorDetail(null);
   };
 
   if (!isOpen || !packageItem) return null;
+
+  const isFollowers = packageItem.category === 'seguidores';
+  const unitLabel =
+    packageItem.category === 'curtidas'
+      ? 'curtidas'
+      : packageItem.category === 'views'
+      ? 'views'
+      : 'seguidores';
+  const minPerPost =
+    packageItem.category === 'curtidas' || packageItem.category === 'views'
+      ? packageItem.minPerPost && Number(packageItem.minPerPost) > 0
+        ? Math.round(Number(packageItem.minPerPost))
+        : packageItem.category === 'views'
+        ? 100
+        : 50
+      : 1;
+
+  const selectedPostObjects = fetchedPosts.filter((post) => selectedPostUrls.includes(post.url));
+  const splitInfo = computePostSplitDistribution(
+    packageItem.quantity,
+    selectedPostObjects,
+    minPerPost
+  );
+
+  const applyVerifiedResult = (
+    profile: VerifiedInstagramProfile,
+    posts: VerifiedInstagramPost[]
+  ) => {
+    setVerifiedProfile(profile);
+    setFetchedPosts(posts);
+    setAvatarUseFallback(
+      profile.avatar_proxy_url ? 'proxy' : profile.avatar_url ? 'direct' : 'none'
+    );
+    setFailedThumbMap({});
+
+    // Pre-select the first post automatically if Curtidas/Views has posts
+    if (!profile.is_private && !isFollowers && posts.length > 0) {
+      setSelectedPostUrls([posts[0].url]);
+    } else {
+      setSelectedPostUrls([]);
+    }
+  };
+
+  const handleVerifyProfile = async () => {
+    if (verifyInFlightRef.current || isVerifyingProfile) {
+      return;
+    }
+
+    const trimmed = profileOrUrl.trim();
+    if (!trimmed) {
+      setProfileError('Digite o @usuário do Instagram para verificar o perfil.');
+      return;
+    }
+
+    setProfileError(null);
+    setPostSelectionWarning(null);
+    setFormValidationError(null);
+    setCheckoutErrorDetail(null);
+
+    // 1. Check 10-minute sessionStorage cache first (avoids duplicate API calls)
+    const cached = getCachedInstagramProfile(trimmed);
+    if (cached) {
+      applyVerifiedResult(cached.profile, cached.posts);
+      try {
+        const keyHandle = normalizeInstagramCacheUsername(cached.profile.username);
+        if (keyHandle && typeof window !== 'undefined' && window.sessionStorage) {
+          window.sessionStorage.setItem(INSTAGRAM_LAST_HANDLE_KEY, keyHandle);
+        }
+      } catch {
+        // Ignore sessionStorage errors
+      }
+      return;
+    }
+
+    verifyInFlightRef.current = true;
+    setIsVerifyingProfile(true);
+    setVerifiedProfile(null);
+    setFetchedPosts([]);
+    setSelectedPostUrls([]);
+    setAvatarUseFallback('proxy');
+    setFailedThumbMap({});
+
+    try {
+      const res = await fetch('/api/instagram-check.js', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ username: trimmed }),
+      });
+      const parsed = await safeParseJsonResponse(res);
+
+      if (!parsed.ok || !parsed.data?.success) {
+        setProfileError(
+          formatError(
+            parsed.data?.error ?? parsed.errorMessage,
+            'Não foi possível consultar este perfil no Instagram.'
+          )
+        );
+        return;
+      }
+
+      const data = parsed.data;
+      const profilePayload = data.profile && typeof data.profile === 'object' ? data.profile : {};
+      const resolvedUsername = safeDisplayText(
+        profilePayload.username ?? data.username,
+        trimmed.replace(/^@+/, '')
+      );
+      const resolvedAvatar = safeDisplayText(profilePayload.avatar_url ?? data.avatar, '');
+      const resolvedProxyAvatar = safeDisplayText(
+        profilePayload.avatar_proxy_url ?? data.avatar_proxy_url,
+        ''
+      );
+
+      const profile: VerifiedInstagramProfile = {
+        username: resolvedUsername,
+        full_name: safeDisplayText(profilePayload.full_name ?? data.name, resolvedUsername),
+        avatar_url: resolvedAvatar,
+        avatar_proxy_url: resolvedProxyAvatar || undefined,
+        is_private: Boolean(profilePayload.is_private ?? data.is_private),
+        followers_count:
+          typeof profilePayload.followers_count === 'number'
+            ? profilePayload.followers_count
+            : undefined,
+      };
+
+      const posts: VerifiedInstagramPost[] = Array.isArray(data.posts)
+        ? data.posts
+            .filter(
+              (item: any) =>
+                Boolean(item && typeof item === 'object' && typeof item.url === 'string' && item.url.trim())
+            )
+            .slice(0, 12)
+            .map((item: any, idx: number) => ({
+              id: safeDisplayText(item.id, `post-${idx}`),
+              url: String(item.url).trim(),
+              thumbnail: typeof item.thumbnail === 'string' ? item.thumbnail.trim() : '',
+              thumbnail_proxy:
+                typeof item.thumbnail_proxy === 'string' ? item.thumbnail_proxy.trim() : undefined,
+              is_video: Boolean(item.is_video),
+            }))
+        : [];
+
+      setCachedInstagramProfile(trimmed, profile, posts);
+      applyVerifiedResult(profile, posts);
+    } catch (err: unknown) {
+      setProfileError(
+        `Erro de conexão ao consultar perfil: ${formatError(err, 'falha de rede')}.`
+      );
+    } finally {
+      verifyInFlightRef.current = false;
+      setIsVerifyingProfile(false);
+    }
+  };
+
+  const handleTogglePost = (postUrl: string) => {
+    setPostSelectionWarning(null);
+    setFormValidationError(null);
+
+    if (selectedPostUrls.includes(postUrl)) {
+      setSelectedPostUrls((prev) => prev.filter((u) => u !== postUrl));
+      return;
+    }
+
+    const nextCount = selectedPostUrls.length + 1;
+    const perPostAfterAdd = Math.floor(packageItem.quantity / nextCount);
+    if (perPostAfterAdd < minPerPost) {
+      setPostSelectionWarning(
+        `Limite atingido: este pacote exige no mínimo ${minPerPost.toLocaleString(
+          'pt-BR'
+        )} ${unitLabel} por publicação (máximo ${splitInfo.maxSelectablePosts} ${
+          splitInfo.maxSelectablePosts === 1 ? 'post' : 'posts'
+        }).`
+      );
+      return;
+    }
+
+    setSelectedPostUrls((prev) => [...prev, postUrl]);
+  };
 
   const handleWhatsappChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     let value = e.target.value.replace(/\D/g, '');
@@ -171,11 +613,27 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setCheckoutErrorDetail(null);
   };
 
-  const isFollowers = packageItem.category === 'seguidores';
   const trimmedTarget = profileOrUrl.trim();
-  const formattedTarget = formatInstagramTarget(trimmedTarget);
-  const targetHandleDisplay = formattedTarget.display;
-  const canProceedToBuy = Boolean(trimmedTarget.length > 0);
+  const resolvedProfileHandle = verifiedProfile
+    ? `@${verifiedProfile.username}`
+    : formatInstagramTarget(trimmedTarget).display;
+
+  const targetHandleDisplay = isFollowers
+    ? resolvedProfileHandle
+    : selectedPostUrls.length === 1
+    ? selectedPostUrls[0]
+    : selectedPostUrls.length > 1
+    ? `${resolvedProfileHandle} (${selectedPostUrls.length} posts)`
+    : resolvedProfileHandle;
+
+  const hasPublicVerifiedProfile = Boolean(verifiedProfile && !verifiedProfile.is_private);
+  const hasValidPostSelection = isFollowers
+    ? true
+    : splitInfo.allocations.length > 0 && !splitInfo.isBelowMinimum;
+
+  const canProceedToBuy = Boolean(
+    hasPublicVerifiedProfile && hasValidPostSelection && whatsapp.length >= 14
+  );
   const formattedPrice = packageItem.price.toFixed(2).replace('.', ',');
 
   // Form Submit: Persists pending order first, generates exact-amount InfinitePay checkout link,
@@ -186,8 +644,33 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setCheckoutErrorDetail(null);
 
     if (!trimmedTarget) {
-      setFormValidationError('Por favor, informe seu @perfil ou o link da publicação.');
+      setFormValidationError('Por favor, informe seu @perfil no Instagram e clique em Verificar.');
       return;
+    }
+
+    if (!verifiedProfile) {
+      setFormValidationError('Clique em "Verificar" para confirmar seu perfil público antes do pagamento.');
+      return;
+    }
+
+    if (verifiedProfile.is_private) {
+      setFormValidationError(
+        'Perfil privado bloqueado: deixe sua conta pública no Instagram e clique em Verificar novamente para continuar.'
+      );
+      return;
+    }
+
+    if (!isFollowers) {
+      if (splitInfo.allocations.length === 0) {
+        setFormValidationError('Selecione ao menos 1 publicação para receber as entregas.');
+        return;
+      }
+      if (splitInfo.isBelowMinimum) {
+        setFormValidationError(
+          `Quantidade por publicação abaixo do mínimo (${minPerPost} ${unitLabel}). Selecione menos publicações.`
+        );
+        return;
+      }
     }
 
     if (whatsapp.length < 14) {
@@ -230,6 +713,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       checkout_id: orderId,
       transaction_id: orderId,
       service_id: serviceId,
+      ...(!isFollowers && splitInfo.allocations.length > 0
+        ? { selected_posts: splitInfo.allocations }
+        : {}),
       data_hora: new Date().toLocaleString('pt-BR'),
     };
     cacheOrderLocally(initialPedido);
@@ -260,6 +746,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           package_name: packageItem.name,
           pacote_categoria: packageItem.category,
           quantity: packageItem.quantity,
+          ...(!isFollowers && splitInfo.allocations.length > 0
+            ? { selected_posts: splitInfo.allocations }
+            : {}),
           customer: {
             name: targetHandleDisplay,
             whatsapp: whatsapp.replace(/\D/g, ''),
@@ -353,6 +842,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       status_smm: serverOrder?.status_smm || 'Pendente',
       order_id_fornecedor: serverOrder?.order_id_fornecedor,
       smm_order_id: serverOrder?.smm_order_id,
+      ...(!isFollowers && splitInfo.allocations.length > 0
+        ? { selected_posts: splitInfo.allocations }
+        : {}),
       data_hora: new Date().toLocaleString('pt-BR'),
     });
   };
@@ -369,10 +861,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     `Olá! Meu Pix foi confirmado. Meu pedido é #${orderId} (${packageItem.name}) para ${targetHandleDisplay}.`
   )}`;
 
+  const resolvedAvatarSrc =
+    avatarUseFallback === 'proxy'
+      ? verifiedProfile?.avatar_proxy_url || verifiedProfile?.avatar_url
+      : avatarUseFallback === 'direct'
+      ? verifiedProfile?.avatar_url
+      : '';
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto">
       {/* Modal Dialog Container */}
-      <div className="relative w-full max-w-lg rounded-2xl bg-[#0A0E17] border border-slate-800 shadow-2xl overflow-hidden my-6">
+      <div className="relative w-full max-w-xl rounded-2xl bg-[#0A0E17] border border-slate-800 shadow-2xl overflow-hidden my-6">
         {/* Clean Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800/80 bg-slate-900/90">
           <div className="flex items-center gap-2.5">
@@ -396,7 +895,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
         {/* Modal Body */}
         <div className="p-5 sm:p-6 max-h-[82vh] overflow-y-auto">
-          {/* ================= STEP 1: FORM (TARGET + WHATSAPP) ================= */}
+          {/* ================= STEP 1: FORM (TARGET + VERIFY + POSTS + WHATSAPP) ================= */}
           {step === 'form' && (
             <>
               {/* Package Summary Card */}
@@ -420,35 +919,309 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
 
               <form onSubmit={handleGeneratePix} className="space-y-4">
-                {/* Field 1: Instagram Target (Direct input, no verification) */}
-                <div className="space-y-1.5">
+                {/* Field 1: Instagram Username + Verification Button */}
+                <div className="space-y-2">
                   <label className="block text-xs font-bold text-slate-200 uppercase tracking-wider">
-                    {isFollowers ? 'Seu @Perfil no Instagram' : 'Link da Publicação / Post / Reel'}{' '}
-                    <span className="text-emerald-400">*</span>
+                    Seu @Perfil no Instagram <span className="text-emerald-400">*</span>
                   </label>
 
-                  <div className="relative">
-                    <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 flex items-center pointer-events-none">
-                      <Instagram className="w-4 h-4 text-pink-500" />
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 flex items-center pointer-events-none">
+                        <Instagram className="w-4 h-4 text-pink-500" />
+                      </div>
+                      <input
+                        type="text"
+                        required
+                        value={profileOrUrl}
+                        onChange={(e) => handleTargetInputChange(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !verifiedProfile) {
+                            e.preventDefault();
+                          }
+                        }}
+                        placeholder="@seu_perfil (ex: @anaclara.oficial)"
+                        className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-sm focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-colors"
+                      />
                     </div>
-                    <input
-                      type="text"
-                      required
-                      value={profileOrUrl}
-                      onChange={(e) => handleTargetInputChange(e.target.value)}
-                      placeholder={
-                        isFollowers
-                          ? '@seu_perfil (ex: @anaclara.oficial)'
-                          : 'https://www.instagram.com/p/...'
-                      }
-                      className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-sm focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-colors"
-                    />
+
+                    <button
+                      type="button"
+                      onClick={() => void handleVerifyProfile()}
+                      disabled={isVerifyingProfile || !trimmedTarget}
+                      className={`inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${
+                        isVerifyingProfile || !trimmedTarget
+                          ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
+                          : verifiedProfile && !verifiedProfile.is_private
+                          ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30'
+                          : 'bg-purple-600 hover:bg-purple-500 text-white shadow-md shadow-purple-950/40'
+                      }`}
+                    >
+                      {isVerifyingProfile ? (
+                        <>
+                          <div className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                          <span>Verificando...</span>
+                        </>
+                      ) : verifiedProfile && !verifiedProfile.is_private ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Verificado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Search className="w-3.5 h-3.5" />
+                          <span>Verificar Perfil</span>
+                        </>
+                      )}
+                    </button>
                   </div>
 
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    Certifique-se de que o perfil esteja em modo público antes de finalizar o pedido.
-                  </p>
+                  {!verifiedProfile && !profileError && (
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      {isFollowers
+                        ? 'Digite seu @ e clique em "Verificar Perfil" para confirmar que a conta está pública.'
+                        : 'Digite seu @ e clique em "Verificar Perfil" para carregar suas publicações e dividir as entregas.'}
+                    </p>
+                  )}
                 </div>
+
+                {/* Profile lookup error */}
+                {profileError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2.5"
+                  >
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-semibold leading-snug">{safeDisplayText(profileError)}</p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Verified Profile Card */}
+                {verifiedProfile && (
+                  <div
+                    className={`p-3.5 rounded-xl border space-y-3 ${
+                      verifiedProfile.is_private
+                        ? 'bg-amber-950/40 border-amber-500/50'
+                        : 'bg-slate-900/90 border-emerald-500/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {resolvedAvatarSrc ? (
+                          <img
+                            src={resolvedAvatarSrc}
+                            alt={`Foto de @${verifiedProfile.username}`}
+                            referrerPolicy="no-referrer"
+                            onError={() => {
+                              setAvatarUseFallback((prev) =>
+                                prev === 'proxy' && verifiedProfile.avatar_url ? 'direct' : 'none'
+                              );
+                            }}
+                            className="w-12 h-12 rounded-full object-cover border border-slate-700 shrink-0 bg-slate-800"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-full bg-gradient-to-br from-purple-600/30 to-pink-600/30 border border-slate-700 flex items-center justify-center shrink-0">
+                            <Instagram className="w-5 h-5 text-pink-400" />
+                          </div>
+                        )}
+
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-white truncate">
+                            {safeDisplayText(verifiedProfile.full_name, verifiedProfile.username)}
+                          </div>
+                          <div className="text-xs font-mono text-purple-300 truncate">
+                            @{safeDisplayText(verifiedProfile.username)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {verifiedProfile.is_private ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
+                          <Lock className="w-3 h-3" />
+                          <span>Perfil Privado</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">
+                          <Check className="w-3 h-3" />
+                          <span>Perfil Público</span>
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Private Account Blocker Warning */}
+                    {verifiedProfile.is_private && (
+                      <div
+                        role="alert"
+                        className="p-3 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-100 text-xs flex items-start gap-2"
+                      >
+                        <Lock className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <p className="font-bold text-rose-200">
+                            Perfil privado detectado — pagamento bloqueado
+                          </p>
+                          <p className="text-rose-100/90 leading-snug">
+                            Para receber seu pacote, altere sua conta para <strong>Pública</strong> nas configurações do Instagram e clique em <strong>Verificar Perfil</strong> novamente.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Curtidas / Views: 12-post thumbnail grid + real-time split */}
+                    {!verifiedProfile.is_private && !isFollowers && (
+                      <div className="pt-2 border-t border-slate-800/80 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-bold text-white">
+                            Selecione 1 ou mais publicações ({selectedPostUrls.length}/
+                            {splitInfo.maxSelectablePosts} máx.)
+                          </div>
+                          <div className="text-[11px] text-cyan-300 font-medium">
+                            Mínimo: {minPerPost.toLocaleString('pt-BR')} {unitLabel}/post
+                          </div>
+                        </div>
+
+                        {fetchedPosts.length === 0 ? (
+                          <div className="p-3 rounded-lg bg-amber-950/50 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2">
+                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>
+                              Nenhuma publicação pública encontrada neste perfil. Publique ao menos uma foto ou vídeo antes de continuar.
+                            </span>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-64 overflow-y-auto pr-1">
+                              {fetchedPosts.map((post) => {
+                                const selectedIdx = selectedPostUrls.indexOf(post.url);
+                                const isSelected = selectedIdx >= 0;
+                                const canAddAnother =
+                                  Math.floor(packageItem.quantity / (selectedPostUrls.length + 1)) >=
+                                  minPerPost;
+                                const isBlockedFromAdding = !isSelected && !canAddAnother;
+                                const allocatedQty = isSelected
+                                  ? splitInfo.allocations.find((a) => a.url === post.url)?.quantity || 0
+                                  : 0;
+
+                                const thumbFallbackState = failedThumbMap[post.id];
+                                const thumbSrc =
+                                  thumbFallbackState === 'none'
+                                    ? ''
+                                    : thumbFallbackState === 'direct'
+                                    ? post.thumbnail
+                                    : post.thumbnail_proxy || post.thumbnail;
+
+                                return (
+                                  <button
+                                    key={post.id}
+                                    type="button"
+                                    onClick={() => handleTogglePost(post.url)}
+                                    title={
+                                      isBlockedFromAdding
+                                        ? `Mínimo de ${minPerPost} ${unitLabel} por publicação atingido`
+                                        : isSelected
+                                        ? 'Clique para remover seleção'
+                                        : 'Clique para selecionar publicação'
+                                    }
+                                    className={`relative aspect-square rounded-xl overflow-hidden border-2 transition-all group cursor-pointer bg-slate-900 ${
+                                      isSelected
+                                        ? 'border-emerald-400 ring-2 ring-emerald-400/30'
+                                        : isBlockedFromAdding
+                                        ? 'border-slate-800 opacity-45 hover:border-amber-500/50'
+                                        : 'border-slate-800 hover:border-purple-400/70'
+                                    }`}
+                                  >
+                                    {thumbSrc ? (
+                                      <img
+                                        src={thumbSrc}
+                                        alt="Miniatura da publicação"
+                                        referrerPolicy="no-referrer"
+                                        onError={() => {
+                                          setFailedThumbMap((prev) => ({
+                                            ...prev,
+                                            [post.id]:
+                                              !prev[post.id] && post.thumbnail && post.thumbnail_proxy
+                                                ? 'direct'
+                                                : 'none',
+                                          }));
+                                        }}
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-500">
+                                        <ImageIcon className="w-6 h-6" />
+                                      </div>
+                                    )}
+
+                                    {/* Video badge */}
+                                    {post.is_video && (
+                                      <div className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-bold flex items-center gap-0.5">
+                                        <Play className="w-2.5 h-2.5 fill-white" />
+                                        <span>Vídeo</span>
+                                      </div>
+                                    )}
+
+                                    {/* Selection check badge */}
+                                    {isSelected && (
+                                      <div className="absolute top-1.5 left-1.5 w-5 h-5 rounded-full bg-emerald-400 text-slate-950 flex items-center justify-center shadow">
+                                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                      </div>
+                                    )}
+
+                                    {/* Real-time per-post allocation badge */}
+                                    {isSelected && allocatedQty > 0 && (
+                                      <div className="absolute inset-x-1 bottom-1 py-0.5 px-1.5 rounded-md bg-slate-950/90 border border-emerald-400/50 text-emerald-300 text-[10px] font-extrabold font-mono text-center truncate">
+                                        +{allocatedQty.toLocaleString('pt-BR')}
+                                      </div>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {/* Real-time division summary */}
+                            <div className="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs flex flex-col gap-1">
+                              {selectedPostUrls.length === 0 ? (
+                                <span className="text-slate-400">
+                                  Toque em uma ou mais miniaturas acima para distribuir{' '}
+                                  <strong className="text-white">
+                                    {packageItem.quantity.toLocaleString('pt-BR')} {unitLabel}
+                                  </strong>
+                                  .
+                                </span>
+                              ) : (
+                                <div className="flex flex-wrap items-center justify-between gap-1">
+                                  <span className="text-slate-300">
+                                    Divisão em tempo real:{' '}
+                                    <strong className="text-emerald-300 font-mono">
+                                      {packageItem.quantity.toLocaleString('pt-BR')} ÷{' '}
+                                      {selectedPostUrls.length} ={' '}
+                                      {splitInfo.perPostBase.toLocaleString('pt-BR')} {unitLabel}/post
+                                    </strong>
+                                  </span>
+                                  {splitInfo.hasRemainder && (
+                                    <span className="text-[11px] text-slate-400">
+                                      (sobra distribuída automaticamente)
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            {postSelectionWarning && (
+                              <div
+                                role="status"
+                                className="p-2.5 rounded-lg bg-amber-950/60 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2"
+                              >
+                                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                                <span>{safeDisplayText(postSelectionWarning)}</span>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Field 2: WhatsApp */}
                 <div>

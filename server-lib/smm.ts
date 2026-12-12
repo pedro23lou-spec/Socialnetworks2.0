@@ -342,39 +342,208 @@ export async function fetchUpMidiasOrderStatus(params: {
     };
   }
 
-  const upstream = await postSmmForm(creds.apiUrl, {
-    key: creds.apiKey,
-    action: 'status',
-    order: String(params.smmOrderId).trim(),
-  });
+  const rawIds = String(params.smmOrderId || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 12);
 
-  if (upstream.error || !upstream.data) {
-    return {
-      success: false,
-      httpStatus: 502,
-      error: upstream.error || 'Falha ao consultar status na Up Mídias.',
-    };
-  }
-
-  if (upstream.data.error) {
+  if (rawIds.length === 0) {
     return {
       success: false,
       httpStatus: 400,
-      error: formatServerError(upstream.data.error, 'Erro retornado pela Up Mídias.').slice(0, 300),
+      error: 'ID da ordem SMM inválido.',
     };
   }
 
-  const rawStatus = String(upstream.data.status || '').trim();
-  const canonical = mapProviderStatusToCanonical(rawStatus);
+  if (rawIds.length === 1) {
+    const upstream = await postSmmForm(creds.apiUrl, {
+      key: creds.apiKey,
+      action: 'status',
+      order: rawIds[0],
+    });
+
+    if (upstream.error || !upstream.data) {
+      return {
+        success: false,
+        httpStatus: 502,
+        error: upstream.error || 'Falha ao consultar status na Up Mídias.',
+      };
+    }
+
+    if (upstream.data.error) {
+      return {
+        success: false,
+        httpStatus: 400,
+        error: formatServerError(upstream.data.error, 'Erro retornado pela Up Mídias.').slice(0, 300),
+      };
+    }
+
+    const rawStatus = String(upstream.data.status || '').trim();
+    const canonical = mapProviderStatusToCanonical(rawStatus);
+    return {
+      success: true,
+      httpStatus: 200,
+      smmStatus: canonical,
+      legacyStatus: toLegacySmmStatus(canonical),
+      rawStatus,
+      startCount: upstream.data.start_count,
+      remains: upstream.data.remains,
+      raw: upstream.data,
+    };
+  }
+
+  // Multi-post order: check each sub-order ID and aggregate cleanly
+  const statuses: CanonicalSmmStatus[] = [];
+  const rawResults: any[] = [];
+  let totalRemains = 0;
+
+  for (const subId of rawIds) {
+    const upstream = await postSmmForm(creds.apiUrl, {
+      key: creds.apiKey,
+      action: 'status',
+      order: subId,
+    });
+    if (upstream.data && !upstream.data.error && upstream.data.status) {
+      const mapped = mapProviderStatusToCanonical(String(upstream.data.status));
+      statuses.push(mapped);
+      totalRemains += Math.max(0, Number(upstream.data.remains) || 0);
+      rawResults.push({ order: subId, ...upstream.data });
+    } else {
+      rawResults.push({ order: subId, error: upstream.error || upstream.data?.error || 'Falha' });
+    }
+  }
+
+  if (statuses.length === 0) {
+    return {
+      success: false,
+      httpStatus: 502,
+      error: 'Não foi possível consultar o status das sub-ordens na API SMM.',
+    };
+  }
+
+  let aggregated: CanonicalSmmStatus = 'in_progress';
+  if (statuses.every((s) => s === 'completed')) aggregated = 'completed';
+  else if (statuses.every((s) => s === 'canceled')) aggregated = 'canceled';
+  else if (statuses.every((s) => s === 'failed')) aggregated = 'failed';
+  else if (statuses.some((s) => s === 'partial')) aggregated = 'partial';
+  else if (statuses.every((s) => s === 'pending')) aggregated = 'pending';
+
   return {
     success: true,
     httpStatus: 200,
-    smmStatus: canonical,
-    legacyStatus: toLegacySmmStatus(canonical),
-    rawStatus,
-    startCount: upstream.data.start_count,
-    remains: upstream.data.remains,
-    raw: upstream.data,
+    smmStatus: aggregated,
+    legacyStatus: toLegacySmmStatus(aggregated),
+    rawStatus: `${rawResults.length} sub-ordens (${aggregated})`,
+    remains: totalRemains,
+    raw: rawResults,
+  };
+}
+
+export async function dispatchOrderToSmmProvider(params: {
+  service: string | number;
+  targetLink: string;
+  totalQuantity: number;
+  selectedPosts?: Array<{ url: string; quantity: number }>;
+  overrides?: SmmOverrides;
+}): Promise<{
+  success: boolean;
+  smmStatus: CanonicalSmmStatus;
+  smmOrderId?: string;
+  error?: string;
+  raw?: any;
+  httpStatus: number;
+  dispatchedCount: number;
+}> {
+  const validPosts = Array.isArray(params.selectedPosts)
+    ? params.selectedPosts.filter(
+        (p) =>
+          p &&
+          typeof p.url === 'string' &&
+          p.url.trim().length > 0 &&
+          Number.isFinite(Number(p.quantity)) &&
+          Number(p.quantity) > 0
+      )
+    : [];
+
+  if (validPosts.length === 0) {
+    const single = await sendSingleOrderToUpMidias({
+      service: params.service,
+      link: params.targetLink,
+      quantity: params.totalQuantity,
+      overrides: params.overrides,
+    });
+    return {
+      success: single.success,
+      smmStatus: single.success ? 'sent' : 'failed',
+      smmOrderId: single.smmOrderId,
+      error: single.error,
+      raw: single.raw,
+      httpStatus: single.httpStatus,
+      dispatchedCount: single.success ? 1 : 0,
+    };
+  }
+
+  const results: Array<{
+    url: string;
+    quantity: number;
+    success: boolean;
+    smmOrderId?: string;
+    error?: string;
+    raw?: any;
+  }> = [];
+
+  for (const post of validPosts) {
+    const res = await sendSingleOrderToUpMidias({
+      service: params.service,
+      link: post.url,
+      quantity: Math.round(Number(post.quantity)),
+      overrides: params.overrides,
+    });
+    results.push({
+      url: post.url,
+      quantity: Math.round(Number(post.quantity)),
+      success: res.success,
+      smmOrderId: res.smmOrderId,
+      error: res.error,
+      raw: res.raw,
+    });
+  }
+
+  const successful = results.filter((r) => r.success && r.smmOrderId);
+  const failed = results.filter((r) => !r.success);
+  const joinedIds = successful.map((r) => r.smmOrderId!).join(', ');
+
+  if (successful.length === results.length) {
+    return {
+      success: true,
+      smmStatus: 'sent',
+      smmOrderId: joinedIds,
+      raw: { multiPost: true, orders: results },
+      httpStatus: 200,
+      dispatchedCount: successful.length,
+    };
+  }
+
+  if (successful.length > 0) {
+    return {
+      success: true,
+      smmStatus: 'partial',
+      smmOrderId: joinedIds,
+      error: `${failed.length} de ${results.length} publicações falharam no envio: ${failed[0]?.error || 'erro parcial'}`,
+      raw: { multiPost: true, orders: results },
+      httpStatus: 207,
+      dispatchedCount: successful.length,
+    };
+  }
+
+  return {
+    success: false,
+    smmStatus: 'failed',
+    error: failed[0]?.error || 'Erro ao enviar ordens para a API SMM.',
+    raw: { multiPost: true, orders: results },
+    httpStatus: 400,
+    dispatchedCount: 0,
   };
 }
 
@@ -470,31 +639,37 @@ export async function approveOrderAndDispatch(params: {
     };
   }
 
-  // STEP 3: Dispatch to Up Mídias — NEVER rollback payment_status on failure
-  const dispatch = await sendSingleOrderToUpMidias({
+  // STEP 3: Dispatch to SMM Provider (per-post if selected_posts exist, or single @target otherwise)
+  // NEVER rollback payment_status on failure
+  const dispatch = await dispatchOrderToSmmProvider({
     service: resolvedServiceId,
-    link: current.cliente_instagram,
-    quantity: current.quantidade,
+    targetLink: current.cliente_instagram,
+    totalQuantity: current.quantidade,
+    selectedPosts: current.selected_posts,
     overrides: params.smmOverrides,
   });
 
   if (dispatch.success && dispatch.smmOrderId) {
     const sentSave = await dbPatchOrder(current.id, {
       payment_status: 'approved',
-      smm_status: 'sent',
+      smm_status: dispatch.smmStatus,
       smm_order_id: dispatch.smmOrderId,
-      smm_order_status: 'In progress',
-      smm_error: '',
+      smm_order_status: dispatch.smmStatus === 'partial' ? 'Partial' : 'In progress',
+      smm_error: dispatch.error || '',
       smm_response_log: JSON.stringify(dispatch.raw),
     });
     current = sentSave.order || current;
     driver = sentSave.driver;
+    const msg =
+      dispatch.dispatchedCount > 1
+        ? `Pix aprovado e ${dispatch.dispatchedCount} ordens (#${dispatch.smmOrderId}) enviadas para a API SMM!`
+        : `Pix aprovado e ordem #${dispatch.smmOrderId} enviada para a Up Mídias!`;
     return {
       found: true,
       order: current,
       driver,
       duplicatePrevented: false,
-      message: `Pix aprovado e ordem #${dispatch.smmOrderId} enviada para a Up Mídias!`,
+      message: dispatch.error ? `${msg} (${dispatch.error})` : msg,
     };
   }
 

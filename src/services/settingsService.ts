@@ -44,6 +44,15 @@ export function sanitizeServerPackageItems(raw: unknown): PackageItem[] | undefi
         : 'seguidores';
     const origPrice = Number((item as any).originalPrice);
     const rawServiceId = (item as any).serviceId;
+    const minPerPostRaw = Math.round(Number((item as any).minPerPost));
+    const minPerPost =
+      Number.isFinite(minPerPostRaw) && minPerPostRaw > 0
+        ? minPerPostRaw
+        : category === 'curtidas'
+        ? 50
+        : category === 'views'
+        ? 100
+        : undefined;
 
     cleaned.push({
       id,
@@ -65,6 +74,7 @@ export function sanitizeServerPackageItems(raw: unknown): PackageItem[] | undefi
         rawServiceId !== undefined && rawServiceId !== null && String(rawServiceId).trim()
           ? String(rawServiceId).trim()
           : undefined,
+      ...(minPerPost !== undefined ? { minPerPost } : {}),
       features: Array.isArray((item as any).features)
         ? (item as any).features.filter((f: unknown): f is string => typeof f === 'string' && f.trim().length > 0)
         : [],

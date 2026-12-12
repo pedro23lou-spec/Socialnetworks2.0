@@ -66,6 +66,12 @@ export interface OrderRecord {
   checkout_id?: string;
   transaction_id?: string;
   checkout_url?: string;
+  selected_posts?: Array<{
+    url: string;
+    quantity: number;
+    thumbnail?: string;
+    is_video?: boolean;
+  }>;
   data_hora: string;
   updated_at?: string;
 }
@@ -81,6 +87,7 @@ export interface PersistedPackageItem {
   deliveryTime: string;
   features: string[];
   serviceId?: string;
+  minPerPost?: number;
   active: boolean;
   createdAt: number;
 }
@@ -205,7 +212,7 @@ export function normalizeOrderRecord(input: any): OrderRecord {
       : input?.order_id_fornecedor;
   const smmOrderId =
     rawSmmOrderId !== undefined && rawSmmOrderId !== null && String(rawSmmOrderId).trim() !== ''
-      ? String(rawSmmOrderId).trim().slice(0, 80)
+      ? String(rawSmmOrderId).trim().slice(0, 500)
       : undefined;
 
   const rawError =
@@ -227,6 +234,32 @@ export function normalizeOrderRecord(input: any): OrderRecord {
     serviceIdRaw !== undefined && serviceIdRaw !== null && String(serviceIdRaw).trim() !== ''
       ? String(serviceIdRaw).trim().slice(0, 32)
       : undefined;
+
+  const rawSelectedPosts = input?.selected_posts;
+  const selectedPosts = Array.isArray(rawSelectedPosts)
+    ? rawSelectedPosts
+        .filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object'))
+        .map((item) => {
+          const url = typeof item.url === 'string' ? item.url.trim().slice(0, 500) : '';
+          const qty = Math.round(Number(item.quantity));
+          if (!url || !Number.isFinite(qty) || qty <= 0) return null;
+          return {
+            url,
+            quantity: qty,
+            ...(typeof item.thumbnail === 'string' && item.thumbnail.trim()
+              ? { thumbnail: item.thumbnail.trim().slice(0, 1000) }
+              : {}),
+            ...(item.is_video !== undefined ? { is_video: Boolean(item.is_video) } : {}),
+          };
+        })
+        .filter(
+          (
+            item
+          ): item is { url: string; quantity: number; thumbnail?: string; is_video?: boolean } =>
+            item !== null
+        )
+        .slice(0, 50)
+    : undefined;
 
   const record: OrderRecord = {
     id,
@@ -262,6 +295,7 @@ export function normalizeOrderRecord(input: any): OrderRecord {
     checkout_id: input?.checkout_id ? String(input.checkout_id).slice(0, 128) : undefined,
     transaction_id: input?.transaction_id ? String(input.transaction_id).slice(0, 128) : undefined,
     checkout_url: input?.checkout_url ? String(input.checkout_url).slice(0, 2048) : undefined,
+    ...(selectedPosts && selectedPosts.length > 0 ? { selected_posts: selectedPosts } : {}),
     data_hora: String(input?.data_hora || new Date().toLocaleString('pt-BR')).slice(0, 64),
     updated_at: String(input?.updated_at || new Date().toISOString()),
   };
@@ -433,7 +467,7 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
           service_id VARCHAR(32),
           payment_status VARCHAR(24) NOT NULL DEFAULT 'pending',
           smm_status VARCHAR(24) NOT NULL DEFAULT 'pending',
-          smm_order_id VARCHAR(80),
+          smm_order_id TEXT,
           smm_order_status VARCHAR(64),
           smm_start_count VARCHAR(64),
           smm_remains VARCHAR(64),
@@ -444,10 +478,19 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
           checkout_id VARCHAR(128),
           transaction_id VARCHAR(128),
           checkout_url TEXT,
+          selected_posts JSONB DEFAULT NULL,
           data_hora VARCHAR(64) NOT NULL,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+      `);
+      await pool.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS selected_posts JSONB DEFAULT NULL;
+      `);
+      await pool.query(`
+        ALTER TABLE orders
+        ALTER COLUMN smm_order_id TYPE TEXT;
       `);
       await pool.query(`
         CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders (created_at DESC);
@@ -728,15 +771,15 @@ export async function dbUpsertOrder(
            pacote_id, pacote_nome, pacote_categoria, quantidade, valor, service_id,
            payment_status, smm_status, smm_order_id, smm_order_status,
            smm_start_count, smm_remains, smm_last_checked, smm_error, smm_response_log,
-           pix_end_to_end_id, checkout_id, transaction_id, checkout_url,
+           pix_end_to_end_id, checkout_id, transaction_id, checkout_url, selected_posts,
            data_hora, updated_at
          ) VALUES (
            $1, $2, $3, $4,
            $5, $6, $7, $8, $9, $10,
            $11, $12, $13, $14,
            $15, $16, $17, $18, $19,
-           $20, $21, $22, $23,
-           $24, NOW()
+           $20, $21, $22, $23, $24::jsonb,
+           $25, NOW()
          )
          ON CONFLICT (id) DO UPDATE SET
            chave_pedido = EXCLUDED.chave_pedido,
@@ -764,6 +807,7 @@ export async function dbUpsertOrder(
            checkout_id = COALESCE(EXCLUDED.checkout_id, orders.checkout_id),
            transaction_id = COALESCE(EXCLUDED.transaction_id, orders.transaction_id),
            checkout_url = COALESCE(EXCLUDED.checkout_url, orders.checkout_url),
+           selected_posts = COALESCE(EXCLUDED.selected_posts, orders.selected_posts),
            updated_at = NOW()`,
         [
           merged.id,
@@ -789,6 +833,7 @@ export async function dbUpsertOrder(
           merged.checkout_id ?? null,
           merged.transaction_id ?? null,
           merged.checkout_url ?? null,
+          merged.selected_posts ? JSON.stringify(merged.selected_posts) : null,
           merged.data_hora,
         ]
       );
@@ -802,7 +847,7 @@ export async function dbUpsertOrder(
   const sb = getSupabaseServerClient();
   if (sb) {
     try {
-      const sbPayload = {
+      const sbPayload: Record<string, any> = {
         id: merged.id,
         chave_pedido: merged.chave_pedido,
         cliente_whatsapp: merged.cliente_whatsapp,
@@ -818,10 +863,21 @@ export async function dbUpsertOrder(
         mensagem_erro: merged.smm_error ?? null,
         smm_response_log: merged.smm_response_log ?? null,
         pix_end_to_end_id: merged.pix_end_to_end_id ?? null,
+        ...(merged.selected_posts ? { selected_posts: merged.selected_posts } : {}),
       };
       const { error } = await sb.from('pedidos').upsert([sbPayload]);
       if (!error) {
         return { order: merged, driver: 'supabase', dbConnected: true };
+      }
+      if (
+        merged.selected_posts &&
+        formatServerError(error, '').toLowerCase().includes('selected_posts')
+      ) {
+        const { selected_posts: _omit, ...legacySbPayload } = sbPayload;
+        const retry = await sb.from('pedidos').upsert([legacySbPayload]);
+        if (!retry.error) {
+          return { order: merged, driver: 'supabase', dbConnected: true };
+        }
       }
       dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(error, 'erro ao gravar pedido')}`;
     } catch (err) {
@@ -959,6 +1015,15 @@ export function sanitizePackagesList(raw: unknown): PersistedPackageItem[] | und
       : [];
 
     const createdAtNum = Number((item as any).createdAt);
+    const minPerPostRaw = Math.round(Number((item as any).minPerPost));
+    const minPerPost =
+      Number.isFinite(minPerPostRaw) && minPerPostRaw > 0
+        ? Math.min(100_000, minPerPostRaw)
+        : category === 'curtidas'
+        ? 50
+        : category === 'views'
+        ? 100
+        : undefined;
 
     cleaned.push({
       id: rawId,
@@ -971,6 +1036,7 @@ export function sanitizePackagesList(raw: unknown): PersistedPackageItem[] | und
       deliveryTime,
       features,
       ...(serviceId ? { serviceId } : {}),
+      ...(minPerPost !== undefined ? { minPerPost } : {}),
       active: (item as any).active !== false,
       createdAt: Number.isFinite(createdAtNum) && createdAtNum > 0 ? createdAtNum : Date.now(),
     });

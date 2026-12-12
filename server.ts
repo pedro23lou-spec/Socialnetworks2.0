@@ -17,6 +17,7 @@ import infinitePayWebhookHandler from './api/webhook/infinitepay.js';
 import settingsHandler from './api/settings.js';
 import adminLoginHandler from './api/admin/login.js';
 import adminCredentialsHandler from './api/admin/credentials.js';
+import instagramCheckHandler from './api/instagram-check.js';
 import { formatServerError, ServerlessReq, ServerlessRes } from './server-lib/http.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -121,6 +122,9 @@ app.all('/api/settings', adapt(settingsHandler));
 app.all('/api/admin/login', adapt(adminLoginHandler));
 app.all('/api/admin/logout', adapt(adminLoginHandler, { action: 'logout' }));
 app.all('/api/admin/credentials', adapt(adminCredentialsHandler));
+
+// Instagram Profile & Posts Verification
+app.all(['/api/instagram-check', '/api/instagram-check.js'], adapt(instagramCheckHandler));
 
 // Strict JSON 404 fallback for any unknown /api/* route (never return HTML)
 app.all('/api/*', (req: Request, res: Response) => {

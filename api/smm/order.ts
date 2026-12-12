@@ -1,7 +1,7 @@
 import { isRequestAuthenticatedAdmin } from '../../server-lib/auth.js';
 import { dbGetOrderById, dbPatchOrder, getActiveStorageDriver } from '../../server-lib/db.js';
 import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../../server-lib/http.js';
-import { sendSingleOrderToUpMidias } from '../../server-lib/smm.js';
+import { dispatchOrderToSmmProvider } from '../../server-lib/smm.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {
@@ -59,11 +59,15 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       (existingOrder?.pacote_categoria === 'seguidores' ? '101' : '102');
     const link = body.link ?? existingOrder?.cliente_instagram ?? '';
     const quantity = Number(body.quantity ?? existingOrder?.quantidade ?? 0);
+    const selectedPosts = Array.isArray(body.selected_posts)
+      ? body.selected_posts
+      : existingOrder?.selected_posts;
 
-    const dispatch = await sendSingleOrderToUpMidias({
+    const dispatch = await dispatchOrderToSmmProvider({
       service,
-      link,
-      quantity,
+      targetLink: link,
+      totalQuantity: quantity,
+      selectedPosts,
       overrides: {
         apiUrl: typeof body.apiUrl === 'string' ? body.apiUrl : undefined,
         apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
@@ -77,10 +81,10 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
           localOrderId,
           {
             service_id: String(service),
-            smm_status: 'sent',
+            smm_status: dispatch.smmStatus,
             smm_order_id: dispatch.smmOrderId,
-            smm_order_status: 'In progress',
-            smm_error: '',
+            smm_order_status: dispatch.smmStatus === 'partial' ? 'Partial' : 'In progress',
+            smm_error: dispatch.error || '',
             smm_response_log: JSON.stringify(dispatch.raw),
           },
           body.orderSnapshot
@@ -92,7 +96,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         success: true,
         order: dispatch.smmOrderId,
         smm_order_id: dispatch.smmOrderId,
-        smm_status: 'sent',
+        smm_status: dispatch.smmStatus,
         pedido: updatedOrder,
         raw: dispatch.raw,
         storageDriver: getActiveStorageDriver(),

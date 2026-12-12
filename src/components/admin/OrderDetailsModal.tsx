@@ -231,6 +231,40 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <span className="font-bold text-purple-300 text-xs font-mono">#{safeDisplayText(order.service_id, '101')}</span>
               </div>
             </div>
+
+            {Array.isArray(order.selected_posts) && order.selected_posts.length > 0 && (
+              <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                <div className="text-[11px] font-bold text-cyan-300 uppercase tracking-wider">
+                  Publicações Selecionadas ({order.selected_posts.length})
+                </div>
+                <div className="space-y-1.5">
+                  {order.selected_posts.map((post, idx) => {
+                    const safeHref = /^https:\/\//i.test(String(post.url || '').trim())
+                      ? String(post.url).trim()
+                      : '#';
+                    return (
+                      <div
+                        key={`${safeDisplayText(post.url)}-${idx}`}
+                        className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-800/60"
+                      >
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] font-mono text-slate-200 hover:text-cyan-300 truncate flex items-center gap-1.5"
+                        >
+                          <ExternalLink className="w-3 h-3 shrink-0 text-cyan-400" />
+                          <span className="truncate">{safeDisplayText(post.url)}</span>
+                        </a>
+                        <span className="text-[11px] font-bold font-mono text-emerald-300 shrink-0">
+                          {(Number(post.quantity) || 0).toLocaleString('pt-BR')} un.
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Chaves e Identificadores Técnicos */}

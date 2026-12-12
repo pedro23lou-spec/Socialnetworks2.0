@@ -295,6 +295,21 @@ export function sanitizeOrder(p: any): Pedido {
     checkout_id: p?.checkout_id ? safeDisplayText(p.checkout_id, '') || undefined : undefined,
     transaction_id: p?.transaction_id ? safeDisplayText(p.transaction_id, '') || undefined : undefined,
     checkout_url: p?.checkout_url ? safeDisplayText(p.checkout_url, '') || undefined : undefined,
+    ...(Array.isArray(p?.selected_posts) && p.selected_posts.length > 0
+      ? {
+          selected_posts: p.selected_posts
+            .filter((item: any) => Boolean(item && typeof item === 'object' && typeof item.url === 'string' && Number(item.quantity) > 0))
+            .map((item: any) => ({
+              url: safeDisplayText(item.url, '').trim(),
+              quantity: Math.round(Number(item.quantity)),
+              ...(typeof item.thumbnail === 'string' && item.thumbnail.trim()
+                ? { thumbnail: safeDisplayText(item.thumbnail, '').trim() }
+                : {}),
+              ...(item.is_video !== undefined ? { is_video: Boolean(item.is_video) } : {}),
+            }))
+            .filter((item: any) => item.url && item.quantity > 0),
+        }
+      : {}),
     data_hora: safeDisplayText(p?.data_hora, new Date().toLocaleString('pt-BR')) || new Date().toLocaleString('pt-BR'),
   };
 }

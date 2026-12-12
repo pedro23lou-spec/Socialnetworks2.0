@@ -218,6 +218,47 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       .slice(0, 48);
     const cleanPhoneDigits = rawWhatsapp.replace(/\D/g, '').slice(0, 15);
 
+    // Sanitize optional selected posts for Curtidas/Views split dispatch
+    const rawSelectedPosts = Array.isArray(body.selected_posts) ? body.selected_posts : [];
+    const validPostItems = rawSelectedPosts
+      .filter((item: any) => Boolean(item && typeof item === 'object' && typeof item.url === 'string'))
+      .map((item: any) => {
+        try {
+          const parsed = new URL(String(item.url).trim());
+          const host = parsed.hostname.toLowerCase();
+          const isIg =
+            parsed.protocol === 'https:' &&
+            (host === 'instagram.com' ||
+              host.endsWith('.instagram.com') ||
+              host === 'instagr.am' ||
+              host.endsWith('.instagr.am'));
+          if (!isIg) return null;
+          return {
+            url: parsed.toString(),
+            thumbnail: typeof item.thumbnail === 'string' ? item.thumbnail.trim().slice(0, 1000) : undefined,
+            is_video: item.is_video !== undefined ? Boolean(item.is_video) : undefined,
+          };
+        } catch {
+          return null;
+        }
+      })
+      .filter((p: any): p is { url: string; thumbnail?: string; is_video?: boolean } => p !== null)
+      .slice(0, 50);
+
+    const cleanedSelectedPosts =
+      validPostItems.length > 0
+        ? validPostItems.map((post, idx) => {
+            const baseQty = Math.floor(cleanQuantity / validPostItems.length);
+            const remainder = cleanQuantity % validPostItems.length;
+            return {
+              url: post.url,
+              quantity: Math.max(1, baseQty + (idx < remainder ? 1 : 0)),
+              ...(post.thumbnail ? { thumbnail: post.thumbnail } : {}),
+              ...(post.is_video !== undefined ? { is_video: post.is_video } : {}),
+            };
+          })
+        : undefined;
+
     // 1. Persist pending order in database BEFORE requesting checkout link
     const saved = await dbUpsertOrder({
       id: orderId,
@@ -230,6 +271,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       quantidade: cleanQuantity,
       valor: parsedAmount.amountReais,
       service_id: cleanServiceId,
+      ...(cleanedSelectedPosts ? { selected_posts: cleanedSelectedPosts } : {}),
       payment_status: 'pending',
       smm_status: 'pending',
       checkout_id: orderId,

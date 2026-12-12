@@ -91,6 +91,7 @@ export const DEFAULT_PACKAGES: PackageItem[] = [
     deliveryTime: '3 a 8 minutos',
     active: true,
     serviceId: '201',
+    minPerPost: 50,
     features: [
       'Válido para fotos ou Reels',
       'Perfis reais com fotos',
@@ -110,6 +111,7 @@ export const DEFAULT_PACKAGES: PackageItem[] = [
     deliveryTime: '5 a 12 minutos',
     active: true,
     serviceId: '202',
+    minPerPost: 50,
     features: [
       'Impulsiona engajamento no algoritmo',
       'Perfis brasileiros autênticos',
@@ -129,6 +131,7 @@ export const DEFAULT_PACKAGES: PackageItem[] = [
     deliveryTime: '10 a 20 minutos',
     active: true,
     serviceId: '203',
+    minPerPost: 50,
     features: [
       'Perfeito para fotos de lançamentos',
       'Alta visibilidade na aba Explorar',
@@ -148,6 +151,7 @@ export const DEFAULT_PACKAGES: PackageItem[] = [
     deliveryTime: '15 a 35 minutos',
     active: true,
     serviceId: '204',
+    minPerPost: 50,
     features: [
       'Gera efeito manada no seu perfil',
       'Entrega segura e acelerada',
@@ -169,6 +173,7 @@ export const DEFAULT_PACKAGES: PackageItem[] = [
     deliveryTime: '2 a 5 minutos',
     active: true,
     serviceId: '301',
+    minPerPost: 100,
     features: [
       'Entrega ultra rápida em minutos',
       'Basta colar o link do Reel/Vídeo',
@@ -188,6 +193,7 @@ export const DEFAULT_PACKAGES: PackageItem[] = [
     deliveryTime: '3 a 8 minutos',
     active: true,
     serviceId: '302',
+    minPerPost: 100,
     features: [
       'Aumenta o alcance orgânico',
       'Entrega 100% natural',
@@ -207,6 +213,7 @@ export const DEFAULT_PACKAGES: PackageItem[] = [
     deliveryTime: '5 a 15 minutos',
     active: true,
     serviceId: '303',
+    minPerPost: 100,
     features: [
       'Ativa o algoritmo de recomendação',
       'Visualizações de alta retenção',
@@ -226,6 +233,7 @@ export const DEFAULT_PACKAGES: PackageItem[] = [
     deliveryTime: '10 a 25 minutos',
     active: true,
     serviceId: '304',
+    minPerPost: 100,
     features: [
       'Efeito viral imediato no seu vídeo',
       'Alta retenção e visualização completa',

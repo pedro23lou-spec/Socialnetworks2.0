@@ -92,9 +92,12 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
   const [highlightTag, setHighlightTag] = useState('Mais Vendido');
   const [deliveryTime, setDeliveryTime] = useState('5 a 15 minutos');
   const [serviceId, setServiceId] = useState<string>('101');
+  const [minPerPost, setMinPerPost] = useState<number>(50);
   const [featuresText, setFeaturesText] = useState(
     'Perfis Reais & Brasileiros\nInício Automático em Minutos\nSem necessidade de senha\nGarantia de reposição 30 dias'
   );
+
+  const getDefaultMinPerPost = (cat: PackageCategory): number => (cat === 'views' ? 100 : 50);
 
   // Filter & Search
   const [categoryFilter, setCategoryFilter] = useState<PackageCategory | 'all'>('all');
@@ -120,6 +123,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
     setHighlightTag('Mais Vendido');
     setDeliveryTime('5 a 15 minutos');
     setServiceId('101');
+    setMinPerPost(50);
     setFeaturesText(
       'Perfis Reais & Brasileiros\nInício Automático em Minutos\nSem necessidade de senha\nGarantia de reposição 30 dias'
     );
@@ -135,6 +139,11 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
     setHighlightTag(pkg.highlightTag || '');
     setDeliveryTime(pkg.deliveryTime || '5 a 15 minutos');
     setServiceId(pkg.serviceId ? String(pkg.serviceId) : '');
+    setMinPerPost(
+      pkg.minPerPost && Number(pkg.minPerPost) > 0
+        ? Number(pkg.minPerPost)
+        : getDefaultMinPerPost(pkg.category)
+    );
     setFeaturesText([...(Array.isArray(pkg.features) ? pkg.features : [])].join('\n'));
     setIsFormOpen(true);
 
@@ -144,6 +153,13 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
   };
 
   const handleDuplicatePackage = (pkg: PackageItem) => {
+    const resolvedMin =
+      pkg.category === 'curtidas' || pkg.category === 'views'
+        ? pkg.minPerPost && Number(pkg.minPerPost) > 0
+          ? Number(pkg.minPerPost)
+          : getDefaultMinPerPost(pkg.category)
+        : undefined;
+
     const duplicatedPkg: PackageItem = {
       id: generateUniquePackageId(pkg.category, packages),
       name: buildCopiedPackageName(pkg.name, packages),
@@ -157,6 +173,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       highlightTag: pkg.highlightTag ? String(pkg.highlightTag) : undefined,
       deliveryTime: pkg.deliveryTime ? String(pkg.deliveryTime) : '5 a 15 minutos',
       serviceId: pkg.serviceId ? String(pkg.serviceId) : undefined,
+      ...(resolvedMin !== undefined ? { minPerPost: resolvedMin } : {}),
       active: pkg.active !== false,
       features: Array.isArray(pkg.features) ? [...pkg.features] : [],
       createdAt: Date.now(),
@@ -194,6 +211,10 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       .filter((f) => f.length > 0);
 
     const existingPkg = editingId ? packages.find((p) => p.id === editingId) : undefined;
+    const resolvedMinPerPost =
+      category === 'curtidas' || category === 'views'
+        ? Math.max(1, Math.round(Number(minPerPost) || getDefaultMinPerPost(category)))
+        : undefined;
 
     const targetPkg: PackageItem = {
       id: editingId || generateUniquePackageId(category, packages),
@@ -205,6 +226,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       highlightTag: highlightTag.trim() || undefined,
       deliveryTime: deliveryTime.trim() || '5 a 15 minutos',
       serviceId: serviceId.trim() || undefined,
+      ...(resolvedMinPerPost !== undefined ? { minPerPost: resolvedMinPerPost } : {}),
       active: existingPkg ? existingPkg.active !== false : true,
       features: parsedFeatures.length > 0 ? parsedFeatures : ['Entrega Rápida', 'Qualidade Garantida'],
       createdAt: existingPkg?.createdAt || Date.now(),
@@ -337,7 +359,17 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setCategory(cat)}
+                    onClick={() => {
+                      setCategory(cat);
+                      if (cat === 'curtidas' || cat === 'views') {
+                        setMinPerPost((prev) => {
+                          if (!editingId || prev === 50 || prev === 100) {
+                            return getDefaultMinPerPost(cat);
+                          }
+                          return prev;
+                        });
+                      }
+                    }}
                     className={`py-2 px-3 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer flex items-center justify-center gap-2 ${
                       category === cat
                         ? 'bg-purple-600 text-white shadow-md shadow-purple-950/40 border border-purple-400/40'
@@ -430,8 +462,8 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
               </div>
             </div>
 
-            {/* Row 3: Tag de Destaque & Tempo de Entrega */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Row 3: Tag de Destaque, Tempo de Entrega & Mínimo por publicação */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
                   Tag de Destaque (Badge)
@@ -469,6 +501,34 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
                   onChange={(e) => setDeliveryTime(e.target.value)}
                   placeholder="5 a 15 minutos"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm focus:outline-none focus:border-purple-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="min-per-post-input"
+                    className="block text-xs font-bold text-cyan-300 uppercase tracking-wider"
+                  >
+                    Mínimo por publicação
+                  </label>
+                  <span className="text-[10px] text-slate-400">
+                    {category === 'views' ? 'Padrão: 100' : category === 'curtidas' ? 'Padrão: 50' : 'Curtidas/Views'}
+                  </span>
+                </div>
+                <input
+                  id="min-per-post-input"
+                  type="number"
+                  min={1}
+                  disabled={category === 'seguidores'}
+                  value={category === 'seguidores' ? '' : minPerPost}
+                  onChange={(e) => setMinPerPost(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                  placeholder={category === 'seguidores' ? 'Não aplicável (Perfil @)' : category === 'views' ? '100' : '50'}
+                  className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border text-xs sm:text-sm font-mono focus:outline-none ${
+                    category === 'seguidores'
+                      ? 'border-slate-800 text-slate-500 opacity-60 cursor-not-allowed'
+                      : 'border-cyan-500/40 text-cyan-100 focus:border-cyan-400'
+                  }`}
                 />
               </div>
             </div>
@@ -672,6 +732,14 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
                       <Clock className="w-3 h-3" />
                       <span>{safeDisplayText(pkg.deliveryTime, '5 a 15 min')}</span>
                     </span>
+                    {(pkg.category === 'curtidas' || pkg.category === 'views') && (
+                      <>
+                        <span>·</span>
+                        <span className="text-[11px] font-mono text-cyan-300 bg-cyan-950/40 px-2 py-0.5 rounded border border-cyan-800/40">
+                          Mín/post: {pkg.minPerPost ?? getDefaultMinPerPost(pkg.category)}
+                        </span>
+                      </>
+                    )}
                   </div>
 
                   {/* Price display */}

@@ -12,7 +12,15 @@ export interface PackageItem {
   active: boolean; // toggle to show or hide on store
   features: string[];
   serviceId?: string | number; // ID numérico do serviço no fornecedor SMM (ex: 1042)
+  minPerPost?: number; // Mínimo por publicação para Curtidas (padrão 50) e Views (padrão 100)
   createdAt: number;
+}
+
+export interface SelectedPostSplit {
+  url: string;
+  quantity: number;
+  thumbnail?: string;
+  is_video?: boolean;
 }
 
 export interface InfinitePayConfig {
@@ -89,6 +97,7 @@ export interface Pedido {
   transaction_id?: string; // ID da transação InfinitePay
   checkout_url?: string; // URL do Hosted Checkout InfinitePay
   service_id?: string | number; // ID numérico do serviço no provedor SMM
+  selected_posts?: SelectedPostSplit[]; // Posts selecionados com divisão de quantidade (Curtidas/Views)
   data_hora: string;
 }
 
