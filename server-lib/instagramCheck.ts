@@ -766,9 +766,20 @@ export async function handleInstagramCheck(req: ServerlessReq, res: ServerlessRe
     const avatarUrl = rawAvatar && isAllowedInstagramMediaUrl(rawAvatar) ? rawAvatar : '';
     const avatarProxyUrl = avatarUrl ? toMediaProxyPath(avatarUrl) : undefined;
 
-    const followersCount = Number(
-      userObj.follower_count ?? userObj.followers_count ?? userObj.edge_followed_by?.count ?? 0
-    );
+    const rawFollowersCount =
+      userObj.follower_count ??
+      userObj.followers_count ??
+      userObj.edge_followed_by?.count ??
+      userObj.followed_by_count ??
+      userObj.user?.edge_followed_by?.count;
+    const parsedFollowersCount =
+      rawFollowersCount !== undefined && rawFollowersCount !== null && rawFollowersCount !== ''
+        ? Math.max(0, Math.round(Number(rawFollowersCount)))
+        : undefined;
+    const followersCount =
+      parsedFollowersCount !== undefined && Number.isFinite(parsedFollowersCount)
+        ? parsedFollowersCount
+        : undefined;
 
     const posts = isPrivate ? [] : extractPostList(rawPostCandidates);
 
@@ -779,6 +790,7 @@ export async function handleInstagramCheck(req: ServerlessReq, res: ServerlessRe
       avatar: avatarUrl,
       ...(avatarProxyUrl ? { avatar_proxy_url: avatarProxyUrl } : {}),
       is_private: isPrivate,
+      ...(followersCount !== undefined ? { followers_count: followersCount } : {}),
       ...(isTestMode ? { resolvedHost: rapidApiHost, postsCount: posts.length } : {}),
       profile: {
         username: cleanUsername,
@@ -786,9 +798,7 @@ export async function handleInstagramCheck(req: ServerlessReq, res: ServerlessRe
         avatar_url: avatarUrl,
         ...(avatarProxyUrl ? { avatar_proxy_url: avatarProxyUrl } : {}),
         is_private: isPrivate,
-        ...(Number.isFinite(followersCount) && followersCount >= 0
-          ? { followers_count: followersCount }
-          : {}),
+        ...(followersCount !== undefined ? { followers_count: followersCount } : {}),
       },
       posts,
     });

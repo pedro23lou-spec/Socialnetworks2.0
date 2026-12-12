@@ -232,6 +232,27 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               </div>
             </div>
 
+            {typeof order.initial_followers === 'number' &&
+              Number.isFinite(order.initial_followers) && (
+                <div className="p-2.5 rounded-lg bg-slate-800/70 border border-emerald-500/25 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-300">
+                    Contagem de Seguidores na Compra:
+                  </span>
+                  {order.pacote_categoria === 'seguidores' ? (
+                    <span className="text-xs font-mono font-bold text-emerald-300">
+                      Início: {order.initial_followers.toLocaleString('pt-BR')} → Meta:{' '}
+                      {(
+                        order.initial_followers + (Number(order.quantidade) || 0)
+                      ).toLocaleString('pt-BR')}
+                    </span>
+                  ) : (
+                    <span className="text-xs font-mono font-bold text-slate-200">
+                      Início: {order.initial_followers.toLocaleString('pt-BR')} seguidores
+                    </span>
+                  )}
+                </div>
+              )}
+
             {Array.isArray(order.selected_posts) && order.selected_posts.length > 0 && (
               <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
                 <div className="text-[11px] font-bold text-cyan-300 uppercase tracking-wider">

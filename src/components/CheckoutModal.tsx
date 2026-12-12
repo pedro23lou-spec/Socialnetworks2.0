@@ -538,6 +538,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         ''
       );
 
+      const rawFollowers =
+        profilePayload.followers_count ??
+        profilePayload.follower_count ??
+        data.followers_count;
+      const parsedFollowers =
+        rawFollowers !== undefined && rawFollowers !== null && rawFollowers !== ''
+          ? Math.round(Number(rawFollowers))
+          : NaN;
+
       const profile: VerifiedInstagramProfile = {
         username: resolvedUsername,
         full_name: safeDisplayText(profilePayload.full_name ?? data.name, resolvedUsername),
@@ -545,8 +554,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         avatar_proxy_url: resolvedProxyAvatar || undefined,
         is_private: Boolean(profilePayload.is_private ?? data.is_private),
         followers_count:
-          typeof profilePayload.followers_count === 'number'
-            ? profilePayload.followers_count
+          Number.isFinite(parsedFollowers) && parsedFollowers >= 0
+            ? parsedFollowers
             : undefined,
       };
 
@@ -720,6 +729,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const returnRedirectUrl = `${origin}/sucesso?order_id=${encodeURIComponent(orderId)}`;
     const serviceId = packageItem.serviceId || '101';
+    const initialFollowers =
+      typeof verifiedProfile?.followers_count === 'number' &&
+      Number.isFinite(verifiedProfile.followers_count) &&
+      verifiedProfile.followers_count >= 0
+        ? Math.round(verifiedProfile.followers_count)
+        : undefined;
 
     // 1. Cache pending order locally so the return page can display summary even if offline;
     //    the serverless handler /api/checkout/create persists it atomically in the DB first.
@@ -743,6 +758,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       ...(shouldSendSelectedPosts
         ? { selected_posts: splitInfo.allocations }
         : {}),
+      ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
       data_hora: new Date().toLocaleString('pt-BR'),
     };
     cacheOrderLocally(initialPedido);
@@ -776,12 +792,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           ...(shouldSendSelectedPosts
             ? { selected_posts: splitInfo.allocations }
             : {}),
+          ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
           customer: {
             name: targetHandleDisplay,
             whatsapp: whatsapp.replace(/\D/g, ''),
             whatsappFormatted: whatsapp,
             instagram: targetHandleDisplay,
             email,
+            ...(initialFollowers !== undefined ? { followers_count: initialFollowers } : {}),
           },
         }),
       });
@@ -871,6 +889,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       smm_order_id: serverOrder?.smm_order_id,
       ...(shouldSendSelectedPosts
         ? { selected_posts: splitInfo.allocations }
+        : {}),
+      ...(typeof verifiedProfile?.followers_count === 'number' &&
+      Number.isFinite(verifiedProfile.followers_count) &&
+      verifiedProfile.followers_count >= 0
+        ? { initial_followers: Math.round(verifiedProfile.followers_count) }
         : {}),
       data_hora: new Date().toLocaleString('pt-BR'),
     });
@@ -1083,6 +1106,28 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           <div className="text-xs font-mono text-purple-300 truncate">
                             @{safeDisplayText(verifiedProfile.username)}
                           </div>
+                          {typeof verifiedProfile.followers_count === 'number' &&
+                            Number.isFinite(verifiedProfile.followers_count) && (
+                              isFollowers ? (
+                                <div className="mt-1 text-[11px] leading-snug text-slate-300">
+                                  Atuais:{' '}
+                                  <strong className="text-white font-mono">
+                                    {verifiedProfile.followers_count.toLocaleString('pt-BR')} seguidores
+                                  </strong>{' '}
+                                  <span className="text-slate-500">→</span> Meta estimada:{' '}
+                                  <strong className="text-emerald-300 font-mono">
+                                    {(
+                                      verifiedProfile.followers_count + packageItem.quantity
+                                    ).toLocaleString('pt-BR')}{' '}
+                                    seguidores
+                                  </strong>
+                                </div>
+                              ) : (
+                                <div className="mt-0.5 text-[11px] text-slate-400 font-mono">
+                                  {verifiedProfile.followers_count.toLocaleString('pt-BR')} seguidores
+                                </div>
+                              )
+                            )}
                         </div>
                       </div>
 

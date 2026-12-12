@@ -439,9 +439,21 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
                     </span>
                   </div>
 
-                  <span className="text-[11px] font-mono text-slate-400">
-                    ID SMM: #{safeDisplayText(order.service_id, '101')}
-                  </span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[11px] font-mono text-slate-400">
+                      ID SMM: #{safeDisplayText(order.service_id, '101')}
+                    </span>
+                    {typeof order.initial_followers === 'number' &&
+                      Number.isFinite(order.initial_followers) && (
+                        <span className="text-[11px] font-mono font-semibold text-emerald-300 bg-emerald-950/50 border border-emerald-700/40 px-2 py-0.5 rounded-md">
+                          {order.pacote_categoria === 'seguidores'
+                            ? `Início: ${order.initial_followers.toLocaleString('pt-BR')} → Meta: ${(
+                                order.initial_followers + (Number(order.quantidade) || 0)
+                              ).toLocaleString('pt-BR')}`
+                            : `Início: ${order.initial_followers.toLocaleString('pt-BR')} seg.`}
+                        </span>
+                      )}
+                  </div>
                 </div>
 
                 {/* Mensagem de Erro do Fornecedor (legível, sem corte) */}

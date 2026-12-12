@@ -56,6 +56,18 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       const id = rawId || `INF-${Math.floor(100000 + Math.random() * 900000)}`;
       const formatted = formatInstagramTargetLink(body.cliente_instagram || body.target || '');
 
+      const rawInitialFollowers = body.initial_followers;
+      const parsedInitialFollowers =
+        rawInitialFollowers !== undefined && rawInitialFollowers !== null && rawInitialFollowers !== ''
+          ? Math.round(Number(rawInitialFollowers))
+          : NaN;
+      const initialFollowers =
+        Number.isFinite(parsedInitialFollowers) &&
+        parsedInitialFollowers >= 0 &&
+        parsedInitialFollowers <= 2_000_000_000
+          ? parsedInitialFollowers
+          : undefined;
+
       const payload: Record<string, any> = {
         id,
         chave_pedido: String(
@@ -72,6 +84,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         quantidade: Math.max(0, Math.round(Number(body.quantidade) || 0)),
         valor: Math.max(0, Number(body.valor) || 0),
         service_id: body.service_id ? String(body.service_id).slice(0, 32) : undefined,
+        ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
         checkout_id: body.checkout_id ? String(body.checkout_id).slice(0, 128) : id,
         transaction_id: body.transaction_id ? String(body.transaction_id).slice(0, 128) : id,
         checkout_url: body.checkout_url ? String(body.checkout_url).slice(0, 2048) : undefined,

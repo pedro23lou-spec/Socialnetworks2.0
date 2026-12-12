@@ -105,6 +105,7 @@ export interface Pedido {
   checkout_url?: string; // URL do Hosted Checkout InfinitePay
   service_id?: string | number; // ID numérico do serviço no provedor SMM
   selected_posts?: SelectedPostSplit[]; // Posts selecionados com divisão de quantidade (Curtidas/Views)
+  initial_followers?: number; // Contagem inicial de seguidores no momento da compra
   data_hora: string;
 }
 

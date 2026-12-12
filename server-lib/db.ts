@@ -74,6 +74,7 @@ export interface OrderRecord {
     thumbnail?: string;
     is_video?: boolean;
   }>;
+  initial_followers?: number;
   data_hora: string;
   updated_at?: string;
 }
@@ -269,6 +270,18 @@ export function normalizeOrderRecord(input: any): OrderRecord {
         .slice(0, 50)
     : undefined;
 
+  const rawInitialFollowers = input?.initial_followers;
+  const parsedInitialFollowers =
+    rawInitialFollowers !== undefined && rawInitialFollowers !== null && rawInitialFollowers !== ''
+      ? Math.round(Number(rawInitialFollowers))
+      : NaN;
+  const initialFollowers =
+    Number.isFinite(parsedInitialFollowers) &&
+    parsedInitialFollowers >= 0 &&
+    parsedInitialFollowers <= 2_000_000_000
+      ? parsedInitialFollowers
+      : undefined;
+
   const record: OrderRecord = {
     id,
     chave_pedido: String(input?.chave_pedido || `KEY-${id}-AUTO`).trim().slice(0, 128),
@@ -304,6 +317,7 @@ export function normalizeOrderRecord(input: any): OrderRecord {
     transaction_id: input?.transaction_id ? String(input.transaction_id).slice(0, 128) : undefined,
     checkout_url: input?.checkout_url ? String(input.checkout_url).slice(0, 2048) : undefined,
     ...(selectedPosts && selectedPosts.length > 0 ? { selected_posts: selectedPosts } : {}),
+    ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
     data_hora: String(input?.data_hora || new Date().toLocaleString('pt-BR')).slice(0, 64),
     updated_at: String(input?.updated_at || new Date().toISOString()),
   };
@@ -347,6 +361,324 @@ export function getDefaultSettings(): PersistedSettings {
     },
     updatedAt: new Date().toISOString(),
   };
+}
+
+const DEFAULT_SEED_PACKAGES: PersistedPackageItem[] = [
+  {
+    id: 'seg-500',
+    name: '500 Seguidores Brasileiros',
+    category: 'seguidores',
+    quantity: 500,
+    price: 19.9,
+    originalPrice: 34.9,
+    highlightTag: 'Mais Vendido',
+    deliveryTime: '5 a 15 minutos',
+    active: true,
+    serviceId: '101',
+    features: [
+      'Perfis Reais & Brasileiros',
+      'Início Automático em Minutos',
+      'Sem necessidade de senha',
+      'Garantia de reposição 30 dias',
+    ],
+    createdAt: 1710000000000,
+  },
+  {
+    id: 'seg-1000',
+    name: '1.000 Seguidores VIP',
+    category: 'seguidores',
+    quantity: 1000,
+    price: 34.9,
+    originalPrice: 59.9,
+    highlightTag: 'Promoção',
+    deliveryTime: '10 a 25 minutos',
+    active: true,
+    serviceId: '102',
+    features: [
+      'Alta retenção e qualidade VIP',
+      'Não precisa informar senha',
+      'Reposição automática 30 dias',
+      'Suporte prioritário via WhatsApp',
+    ],
+    createdAt: 1710000001000,
+  },
+  {
+    id: 'seg-2500',
+    name: '2.500 Seguidores Premium',
+    category: 'seguidores',
+    quantity: 2500,
+    price: 79.9,
+    originalPrice: 129.9,
+    highlightTag: 'Super Desconto',
+    deliveryTime: '20 a 45 minutos',
+    active: true,
+    serviceId: '103',
+    features: [
+      'Perfis brasileiros ativos',
+      'Entrega segura e gradual',
+      'Gera autoridade instantânea',
+      'Garantia blindada 30 dias',
+    ],
+    createdAt: 1710000002000,
+  },
+  {
+    id: 'seg-5000',
+    name: '5.000 Seguidores Turbo',
+    category: 'seguidores',
+    quantity: 5000,
+    price: 149.9,
+    originalPrice: 249.9,
+    highlightTag: 'Mais Popular',
+    deliveryTime: '1 a 3 horas',
+    active: true,
+    serviceId: '104',
+    features: [
+      'Impulso massivo de credibilidade',
+      'Entrega cadenciada e natural',
+      'Reposição garantida',
+      'Atendimento VIP exclusivo',
+    ],
+    createdAt: 1710000003000,
+  },
+  {
+    id: 'curt-500',
+    name: '500 Curtidas Reais',
+    category: 'curtidas',
+    quantity: 500,
+    price: 9.9,
+    originalPrice: 16.9,
+    highlightTag: 'Entrega Rápida',
+    deliveryTime: '3 a 8 minutos',
+    active: true,
+    serviceId: '201',
+    minPerPost: 50,
+    features: [
+      'Válido para fotos ou Reels',
+      'Perfis reais com fotos',
+      'Início imediato após Pix',
+      'Pode dividir em até 2 posts',
+    ],
+    createdAt: 1710000004000,
+  },
+  {
+    id: 'curt-1000',
+    name: '1.000 Curtidas Reais',
+    category: 'curtidas',
+    quantity: 1000,
+    price: 14.9,
+    originalPrice: 24.9,
+    highlightTag: 'Mais Vendido',
+    deliveryTime: '5 a 12 minutos',
+    active: true,
+    serviceId: '202',
+    minPerPost: 50,
+    features: [
+      'Impulsiona engajamento no algoritmo',
+      'Perfis brasileiros autênticos',
+      'Início automático 24h',
+      'Pode dividir em até 3 posts',
+    ],
+    createdAt: 1710000005000,
+  },
+  {
+    id: 'curt-2500',
+    name: '2.500 Curtidas VIP',
+    category: 'curtidas',
+    quantity: 2500,
+    price: 29.9,
+    originalPrice: 49.9,
+    highlightTag: 'Promoção',
+    deliveryTime: '10 a 20 minutos',
+    active: true,
+    serviceId: '203',
+    minPerPost: 50,
+    features: [
+      'Perfeito para fotos de lançamentos',
+      'Alta visibilidade na aba Explorar',
+      'Não precisa de senha',
+      'Divisão em até 5 posts',
+    ],
+    createdAt: 1710000006000,
+  },
+  {
+    id: 'curt-5000',
+    name: '5.000 Curtidas Bombásticas',
+    category: 'curtidas',
+    quantity: 5000,
+    price: 49.9,
+    originalPrice: 89.9,
+    highlightTag: 'Super Desconto',
+    deliveryTime: '15 a 35 minutos',
+    active: true,
+    serviceId: '204',
+    minPerPost: 50,
+    features: [
+      'Gera efeito manada no seu perfil',
+      'Entrega segura e acelerada',
+      'Garantia e reposição total',
+      'Divisão em até 10 publicações',
+    ],
+    createdAt: 1710000007000,
+  },
+  {
+    id: 'views-1000',
+    name: '1.000 Views em Reels',
+    category: 'views',
+    quantity: 1000,
+    price: 4.9,
+    originalPrice: 9.9,
+    highlightTag: 'Super Econômico',
+    deliveryTime: '2 a 5 minutos',
+    active: true,
+    serviceId: '301',
+    minPerPost: 100,
+    features: [
+      'Entrega ultra rápida em minutos',
+      'Basta colar o link do Reel/Vídeo',
+      'Ajuda a impulsionar para o feed',
+      '100% seguro sem senha',
+    ],
+    createdAt: 1710000008000,
+  },
+  {
+    id: 'views-5000',
+    name: '5.000 Views em Reels',
+    category: 'views',
+    quantity: 5000,
+    price: 12.9,
+    originalPrice: 22.9,
+    highlightTag: 'Mais Vendido',
+    deliveryTime: '3 a 8 minutos',
+    active: true,
+    serviceId: '302',
+    minPerPost: 100,
+    features: [
+      'Aumenta o alcance orgânico',
+      'Entrega 100% natural',
+      'Basta enviar o link do Reel',
+      'Melhora métrica de engajamento',
+    ],
+    createdAt: 1710000009000,
+  },
+  {
+    id: 'views-10000',
+    name: '10.000 Views Virais',
+    category: 'views',
+    quantity: 10000,
+    price: 19.9,
+    originalPrice: 34.9,
+    highlightTag: 'Viralize Agora',
+    deliveryTime: '5 a 15 minutos',
+    active: true,
+    serviceId: '303',
+    minPerPost: 100,
+    features: [
+      'Ativa o algoritmo de recomendação',
+      'Visualizações de alta retenção',
+      'Ideal para vídeos comerciais e trends',
+      'Início imediato pós-Pix',
+    ],
+    createdAt: 1710000010000,
+  },
+  {
+    id: 'views-25000',
+    name: '25.000 Views Turbo',
+    category: 'views',
+    quantity: 25000,
+    price: 39.9,
+    originalPrice: 69.9,
+    highlightTag: 'Promoção',
+    deliveryTime: '10 a 25 minutos',
+    active: true,
+    serviceId: '304',
+    minPerPost: 100,
+    features: [
+      'Efeito viral imediato no seu vídeo',
+      'Alta retenção e visualização completa',
+      'Perfeito para influenciadores',
+      'Garantia de entrega 100%',
+    ],
+    createdAt: 1710000011000,
+  },
+];
+
+function mapDbPackageRow(row: any): PersistedPackageItem | null {
+  if (!row || typeof row !== 'object') return null;
+  const orig = row.original_price ?? row.originalPrice;
+  const minPerPost = row.min_per_post ?? row.minPerPost;
+  const created = row.created_at ?? row.createdAt;
+  const sanitized = sanitizePackagesList([
+    {
+      id: row.id,
+      category: row.category,
+      name: row.name,
+      quantity: row.quantity,
+      price: row.price,
+      ...(orig !== undefined && orig !== null ? { originalPrice: Number(orig) } : {}),
+      ...(row.highlight_tag ?? row.highlightTag
+        ? { highlightTag: row.highlight_tag ?? row.highlightTag }
+        : {}),
+      deliveryTime: row.delivery_time ?? row.deliveryTime,
+      features: Array.isArray(row.features) ? row.features : [],
+      ...(row.service_id ?? row.serviceId
+        ? { serviceId: row.service_id ?? row.serviceId }
+        : {}),
+      ...(minPerPost !== undefined && minPerPost !== null
+        ? { minPerPost: Number(minPerPost) }
+        : {}),
+      active: row.active !== false,
+      createdAt: created !== undefined && created !== null ? Number(created) : Date.now(),
+    },
+  ]);
+  return sanitized?.[0] ?? null;
+}
+
+async function seedPackagesIfEmpty(pool: Pool): Promise<void> {
+  const countRes = await pool.query(`SELECT COUNT(*)::int AS total FROM packages`);
+  const existingCount = Number(countRes.rows[0]?.total ?? 0);
+  if (existingCount !== 0) {
+    return;
+  }
+
+  let initialList: PersistedPackageItem[] = DEFAULT_SEED_PACKAGES;
+  try {
+    const legacySettings = await pool.query(
+      `SELECT packages_config FROM app_settings WHERE id = 'primary' LIMIT 1`
+    );
+    const savedCustom = sanitizePackagesList(legacySettings.rows[0]?.packages_config);
+    if (savedCustom && savedCustom.length > 0) {
+      initialList = savedCustom;
+    }
+  } catch {
+    // Use default seed if app_settings has no legacy packages
+  }
+
+  for (let idx = 0; idx < initialList.length; idx += 1) {
+    const pkg = initialList[idx];
+    await pool.query(
+      `INSERT INTO packages (
+         id, category, name, quantity, price, original_price, highlight_tag,
+         delivery_time, features, service_id, min_per_post, active, created_at, sort_order
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        pkg.id,
+        pkg.category,
+        pkg.name,
+        pkg.quantity,
+        pkg.price,
+        pkg.originalPrice ?? null,
+        pkg.highlightTag ?? null,
+        pkg.deliveryTime,
+        JSON.stringify(pkg.features || []),
+        pkg.serviceId ?? null,
+        pkg.minPerPost ?? null,
+        pkg.active !== false,
+        pkg.createdAt,
+        idx,
+      ]
+    );
+  }
 }
 
 // ==========================================
@@ -493,6 +825,7 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
           transaction_id VARCHAR(128),
           checkout_url TEXT,
           selected_posts JSONB DEFAULT NULL,
+          initial_followers INTEGER DEFAULT NULL,
           data_hora VARCHAR(64) NOT NULL,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -501,6 +834,10 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
       await pool.query(`
         ALTER TABLE orders
         ADD COLUMN IF NOT EXISTS selected_posts JSONB DEFAULT NULL;
+      `);
+      await pool.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS initial_followers INTEGER DEFAULT NULL;
       `);
       await pool.query(`
         ALTER TABLE orders
@@ -542,6 +879,26 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
         ALTER TABLE app_settings
         ADD COLUMN IF NOT EXISTS packages_config JSONB DEFAULT NULL;
       `);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS packages (
+          id VARCHAR(120) PRIMARY KEY,
+          category VARCHAR(32) NOT NULL DEFAULT 'seguidores',
+          name VARCHAR(160) NOT NULL,
+          quantity INTEGER NOT NULL,
+          price NUMERIC(10, 2) NOT NULL,
+          original_price NUMERIC(10, 2),
+          highlight_tag VARCHAR(60),
+          delivery_time VARCHAR(80) NOT NULL DEFAULT '5 a 15 minutos',
+          features JSONB NOT NULL DEFAULT '[]'::jsonb,
+          service_id VARCHAR(32),
+          min_per_post INTEGER,
+          active BOOLEAN NOT NULL DEFAULT TRUE,
+          created_at BIGINT NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+      await seedPackagesIfEmpty(pool);
       await pool.query(`
         CREATE TABLE IF NOT EXISTS admin_credentials (
           id VARCHAR(32) PRIMARY KEY DEFAULT 'primary',
@@ -791,14 +1148,14 @@ export async function dbUpsertOrder(
            payment_status, smm_status, smm_order_id, smm_order_status,
            smm_start_count, smm_remains, smm_last_checked, smm_error, smm_response_log,
            pix_end_to_end_id, checkout_id, transaction_id, checkout_url, selected_posts,
-           data_hora, updated_at
+           initial_followers, data_hora, updated_at
          ) VALUES (
            $1, $2, $3, $4,
            $5, $6, $7, $8, $9, $10,
            $11, $12, $13, $14,
            $15, $16, $17, $18, $19,
            $20, $21, $22, $23, $24::jsonb,
-           $25, NOW()
+           $25, $26, NOW()
          )
          ON CONFLICT (id) DO UPDATE SET
            chave_pedido = EXCLUDED.chave_pedido,
@@ -827,6 +1184,7 @@ export async function dbUpsertOrder(
            transaction_id = COALESCE(EXCLUDED.transaction_id, orders.transaction_id),
            checkout_url = COALESCE(EXCLUDED.checkout_url, orders.checkout_url),
            selected_posts = COALESCE(EXCLUDED.selected_posts, orders.selected_posts),
+           initial_followers = COALESCE(EXCLUDED.initial_followers, orders.initial_followers),
            updated_at = NOW()`,
         [
           merged.id,
@@ -853,6 +1211,7 @@ export async function dbUpsertOrder(
           merged.transaction_id ?? null,
           merged.checkout_url ?? null,
           merged.selected_posts ? JSON.stringify(merged.selected_posts) : null,
+          merged.initial_followers ?? null,
           merged.data_hora,
         ]
       );
@@ -883,16 +1242,21 @@ export async function dbUpsertOrder(
         smm_response_log: merged.smm_response_log ?? null,
         pix_end_to_end_id: merged.pix_end_to_end_id ?? null,
         ...(merged.selected_posts ? { selected_posts: merged.selected_posts } : {}),
+        ...(merged.initial_followers !== undefined
+          ? { initial_followers: merged.initial_followers }
+          : {}),
       };
       const { error } = await sb.from('pedidos').upsert([sbPayload]);
       if (!error) {
         return { order: merged, driver: 'supabase', dbConnected: true };
       }
-      if (
-        merged.selected_posts &&
-        formatServerError(error, '').toLowerCase().includes('selected_posts')
-      ) {
-        const { selected_posts: _omit, ...legacySbPayload } = sbPayload;
+      const sbErrLower = formatServerError(error, '').toLowerCase();
+      if (sbErrLower.includes('selected_posts') || sbErrLower.includes('initial_followers')) {
+        const {
+          selected_posts: _omitPosts,
+          initial_followers: _omitFollowers,
+          ...legacySbPayload
+        } = sbPayload;
         const retry = await sb.from('pedidos').upsert([legacySbPayload]);
         if (!retry.error) {
           return { order: merged, driver: 'supabase', dbConnected: true };
@@ -1156,6 +1520,21 @@ export async function dbGetSettings(): Promise<{
       await ensurePgSchema(pool);
       const res = await pool.query(`SELECT * FROM app_settings WHERE id = 'primary' LIMIT 1`);
       const row = res.rows[0];
+      let packagesFromTable: PersistedPackageItem[] | undefined;
+      try {
+        const pkgRes = await pool.query(
+          `SELECT * FROM packages ORDER BY sort_order ASC, created_at ASC`
+        );
+        const mapped = pkgRes.rows
+          .map(mapDbPackageRow)
+          .filter((item): item is PersistedPackageItem => item !== null);
+        if (mapped.length > 0) {
+          packagesFromTable = mapped;
+        }
+      } catch {
+        packagesFromTable = undefined;
+      }
+
       if (row) {
         return {
           settings: mergeSettings({
@@ -1176,14 +1555,18 @@ export async function dbGetSettings(): Promise<{
               row.instagram_check_config && Object.keys(row.instagram_check_config).length > 0
                 ? row.instagram_check_config
                 : row.admin_config?.instagramCheck || {},
-            packages: row.packages_config,
+            packages: packagesFromTable ?? row.packages_config,
             updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : undefined,
           }),
           driver: 'postgres',
           dbConnected: true,
         };
       }
-      return { settings: getDefaultSettings(), driver: 'postgres', dbConnected: true };
+      const defaults = getDefaultSettings();
+      if (packagesFromTable) {
+        defaults.packages = packagesFromTable;
+      }
+      return { settings: defaults, driver: 'postgres', dbConnected: true };
     } catch (err) {
       dbWarning = `PostgreSQL indisponível: ${formatServerError(err, 'erro de conexão')}`;
       console.warn('[Storage] Postgres dbGetSettings fallback:', dbWarning);
@@ -1358,6 +1741,52 @@ export async function dbSaveSettings(
           merged.packages ? JSON.stringify(merged.packages) : null,
         ]
       );
+
+      // Sync relational packages table ONLY on explicit Admin package edits (never on init/seed or unrelated settings)
+      if (partial.packages !== undefined && Array.isArray(merged.packages) && merged.packages.length > 0) {
+        const keepIds = merged.packages.map((p) => p.id);
+        await pool.query(`DELETE FROM packages WHERE NOT (id = ANY($1::text[]))`, [keepIds]);
+        for (let idx = 0; idx < merged.packages.length; idx += 1) {
+          const pkg = merged.packages[idx];
+          await pool.query(
+            `INSERT INTO packages (
+               id, category, name, quantity, price, original_price, highlight_tag,
+               delivery_time, features, service_id, min_per_post, active, created_at, sort_order, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               category = EXCLUDED.category,
+               name = EXCLUDED.name,
+               quantity = EXCLUDED.quantity,
+               price = EXCLUDED.price,
+               original_price = EXCLUDED.original_price,
+               highlight_tag = EXCLUDED.highlight_tag,
+               delivery_time = EXCLUDED.delivery_time,
+               features = EXCLUDED.features,
+               service_id = EXCLUDED.service_id,
+               min_per_post = EXCLUDED.min_per_post,
+               active = EXCLUDED.active,
+               sort_order = EXCLUDED.sort_order,
+               updated_at = NOW()`,
+            [
+              pkg.id,
+              pkg.category,
+              pkg.name,
+              pkg.quantity,
+              pkg.price,
+              pkg.originalPrice ?? null,
+              pkg.highlightTag ?? null,
+              pkg.deliveryTime,
+              JSON.stringify(pkg.features || []),
+              pkg.serviceId ?? null,
+              pkg.minPerPost ?? null,
+              pkg.active !== false,
+              pkg.createdAt,
+              idx,
+            ]
+          );
+        }
+      }
+
       return { settings: merged, driver: 'postgres', dbConnected: true };
     } catch (err) {
       dbWarning = `PostgreSQL indisponível: ${formatServerError(err, 'erro ao salvar')}`;

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS pedidos (
   mensagem_erro TEXT,
   smm_response_log TEXT,
   pix_end_to_end_id VARCHAR(128),
+  initial_followers INTEGER DEFAULT NULL,
   data_hora TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
@@ -309,6 +310,13 @@ export function sanitizeOrder(p: any): Pedido {
             }))
             .filter((item: any) => item.url && item.quantity > 0),
         }
+      : {}),
+    ...(p?.initial_followers !== undefined &&
+    p?.initial_followers !== null &&
+    p?.initial_followers !== '' &&
+    Number.isFinite(Number(p.initial_followers)) &&
+    Number(p.initial_followers) >= 0
+      ? { initial_followers: Math.round(Number(p.initial_followers)) }
       : {}),
     data_hora: safeDisplayText(p?.data_hora, new Date().toLocaleString('pt-BR')) || new Date().toLocaleString('pt-BR'),
   };

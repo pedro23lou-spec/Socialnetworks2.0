@@ -259,6 +259,18 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
           })
         : undefined;
 
+    const rawInitialFollowers = body.initial_followers ?? body.customer?.followers_count;
+    const parsedInitialFollowers =
+      rawInitialFollowers !== undefined && rawInitialFollowers !== null && rawInitialFollowers !== ''
+        ? Math.round(Number(rawInitialFollowers))
+        : NaN;
+    const initialFollowers =
+      Number.isFinite(parsedInitialFollowers) &&
+      parsedInitialFollowers >= 0 &&
+      parsedInitialFollowers <= 2_000_000_000
+        ? parsedInitialFollowers
+        : undefined;
+
     // 1. Persist pending order in database BEFORE requesting checkout link
     const saved = await dbUpsertOrder({
       id: orderId,
@@ -272,6 +284,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       valor: parsedAmount.amountReais,
       service_id: cleanServiceId,
       ...(cleanedSelectedPosts ? { selected_posts: cleanedSelectedPosts } : {}),
+      ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
       payment_status: 'pending',
       smm_status: 'pending',
       checkout_id: orderId,
@@ -314,6 +327,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         target: cleanTarget,
         whatsapp: cleanPhoneDigits,
         quantity: cleanQuantity,
+        ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
       },
     };
 
