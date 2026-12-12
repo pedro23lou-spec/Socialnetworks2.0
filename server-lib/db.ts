@@ -112,6 +112,7 @@ export interface PersistedPackageItem {
   serviceId?: string;
   minPerPost?: number;
   bump?: PersistedPackageBump;
+  sortOrder?: number;
   active: boolean;
   createdAt: number;
 }
@@ -670,6 +671,7 @@ function mapDbPackageRow(row: any): PersistedPackageItem | null {
   const minPerPost = row.min_per_post ?? row.minPerPost;
   const created = row.created_at ?? row.createdAt;
   const rawBump = row.bump_config ?? row.bump;
+  const rawSortOrder = row.sort_order ?? row.sortOrder;
   const sanitized = sanitizePackagesList([
     {
       id: row.id,
@@ -690,6 +692,9 @@ function mapDbPackageRow(row: any): PersistedPackageItem | null {
         ? { minPerPost: Number(minPerPost) }
         : {}),
       ...(rawBump && typeof rawBump === 'object' ? { bump: rawBump } : {}),
+      ...(rawSortOrder !== undefined && rawSortOrder !== null
+        ? { sortOrder: Number(rawSortOrder) }
+        : {}),
       active: row.active !== false,
       createdAt: created !== undefined && created !== null ? Number(created) : Date.now(),
     },
@@ -719,6 +724,10 @@ async function seedPackagesIfEmpty(pool: Pool): Promise<void> {
 
   for (let idx = 0; idx < initialList.length; idx += 1) {
     const pkg = initialList[idx];
+    const resolvedSort =
+      typeof pkg.sortOrder === 'number' && Number.isFinite(pkg.sortOrder)
+        ? Math.round(pkg.sortOrder)
+        : idx + 1;
     await pool.query(
       `INSERT INTO packages (
          id, category, name, quantity, price, original_price, highlight_tag,
@@ -739,7 +748,7 @@ async function seedPackagesIfEmpty(pool: Pool): Promise<void> {
         pkg.minPerPost ?? null,
         pkg.active !== false,
         pkg.createdAt,
-        idx,
+        resolvedSort,
       ]
     );
   }
@@ -994,13 +1003,17 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
           bump_config JSONB DEFAULT NULL,
           active BOOLEAN NOT NULL DEFAULT TRUE,
           created_at BIGINT NOT NULL DEFAULT 0,
-          sort_order INTEGER NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 100,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
       `);
       await pool.query(`
         ALTER TABLE packages
         ADD COLUMN IF NOT EXISTS bump_config JSONB DEFAULT NULL;
+      `);
+      await pool.query(`
+        ALTER TABLE packages
+        ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT 100;
       `);
       await seedPackagesIfEmpty(pool);
       await pool.query(`
@@ -1579,6 +1592,16 @@ export function sanitizePackagesList(raw: unknown): PersistedPackageItem[] | und
       }
     }
 
+    const rawSortOrder = (item as any).sortOrder ?? (item as any).sort_order;
+    const parsedSortOrder =
+      rawSortOrder !== undefined && rawSortOrder !== null && String(rawSortOrder).trim() !== ''
+        ? Math.round(Number(rawSortOrder))
+        : NaN;
+    const sortOrder =
+      Number.isFinite(parsedSortOrder) && parsedSortOrder >= 0 && parsedSortOrder <= 999_999
+        ? parsedSortOrder
+        : 100;
+
     cleaned.push({
       id: rawId,
       category,
@@ -1592,11 +1615,13 @@ export function sanitizePackagesList(raw: unknown): PersistedPackageItem[] | und
       ...(serviceId ? { serviceId } : {}),
       ...(minPerPost !== undefined ? { minPerPost } : {}),
       ...(bump ? { bump } : {}),
+      sortOrder,
       active: (item as any).active !== false,
       createdAt: Number.isFinite(createdAtNum) && createdAtNum > 0 ? createdAtNum : Date.now(),
     });
   }
 
+  cleaned.sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100) || a.id.localeCompare(b.id));
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
@@ -1695,7 +1720,7 @@ export async function dbGetSettings(): Promise<{
       let packagesFromTable: PersistedPackageItem[] | undefined;
       try {
         const pkgRes = await pool.query(
-          `SELECT * FROM packages ORDER BY sort_order ASC, created_at ASC`
+          `SELECT * FROM packages ORDER BY sort_order ASC, id ASC`
         );
         const mapped = pkgRes.rows
           .map(mapDbPackageRow)
@@ -1955,7 +1980,9 @@ export async function dbSaveSettings(
               pkg.bump ? JSON.stringify(pkg.bump) : null,
               pkg.active !== false,
               pkg.createdAt,
-              idx,
+              typeof pkg.sortOrder === 'number' && Number.isFinite(pkg.sortOrder)
+                ? Math.max(0, Math.min(999_999, Math.round(pkg.sortOrder)))
+                : 100,
             ]
           );
         }

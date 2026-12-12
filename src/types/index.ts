@@ -23,6 +23,7 @@ export interface PackageItem {
   serviceId?: string | number; // ID numérico do serviço no fornecedor SMM (ex: 1042)
   minPerPost?: number; // Mínimo por publicação para Curtidas (padrão 50) e Views (padrão 100)
   bump?: PackageBumpConfig; // Oferta extra opcional (Order Bump) de Curtidas ou Views
+  sortOrder?: number; // Ordem manual / prioridade na vitrine (menor aparece primeiro)
   createdAt: number;
 }
 

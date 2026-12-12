@@ -98,6 +98,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
   const [bumpQuantity, setBumpQuantity] = useState<number>(500);
   const [bumpPrice, setBumpPrice] = useState<string>('2.00');
   const [bumpServiceId, setBumpServiceId] = useState<string>('201');
+  const [sortOrder, setSortOrder] = useState<string>('100');
   const [featuresText, setFeaturesText] = useState(
     'Perfis Reais & Brasileiros\nInício Automático em Minutos\nSem necessidade de senha\nGarantia de reposição 30 dias'
   );
@@ -134,6 +135,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
     setBumpQuantity(500);
     setBumpPrice('2.00');
     setBumpServiceId('201');
+    setSortOrder('100');
     setFeaturesText(
       'Perfis Reais & Brasileiros\nInício Automático em Minutos\nSem necessidade de senha\nGarantia de reposição 30 dias'
     );
@@ -169,6 +171,11 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       setBumpPrice('2.00');
       setBumpServiceId('201');
     }
+    setSortOrder(
+      typeof pkg.sortOrder === 'number' && Number.isFinite(pkg.sortOrder)
+        ? String(Math.round(pkg.sortOrder))
+        : '100'
+    );
     setFeaturesText([...(Array.isArray(pkg.features) ? pkg.features : [])].join('\n'));
     setIsFormOpen(true);
 
@@ -200,6 +207,10 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       serviceId: pkg.serviceId ? String(pkg.serviceId) : undefined,
       ...(resolvedMin !== undefined ? { minPerPost: resolvedMin } : {}),
       ...(pkg.bump ? { bump: { ...pkg.bump } } : {}),
+      sortOrder:
+        typeof pkg.sortOrder === 'number' && Number.isFinite(pkg.sortOrder)
+          ? Math.round(pkg.sortOrder)
+          : 100,
       active: pkg.active !== false,
       features: Array.isArray(pkg.features) ? [...pkg.features] : [],
       createdAt: Date.now(),
@@ -276,6 +287,13 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
           }
         : undefined;
 
+    const trimmedSort = sortOrder.trim();
+    const parsedSortOrder = trimmedSort === '' ? 100 : Math.round(Number(trimmedSort));
+    if (!Number.isFinite(parsedSortOrder) || parsedSortOrder < 0 || parsedSortOrder > 999_999) {
+      showToast('Informe uma Ordem / Prioridade válida (número inteiro a partir de 0).', 'error');
+      return;
+    }
+
     const targetPkg: PackageItem = {
       id: editingId || generateUniquePackageId(category, packages),
       name: name.trim(),
@@ -288,6 +306,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       serviceId: serviceId.trim() || undefined,
       ...(resolvedMinPerPost !== undefined ? { minPerPost: resolvedMinPerPost } : {}),
       ...(bumpPayload ? { bump: bumpPayload } : {}),
+      sortOrder: parsedSortOrder,
       active: existingPkg ? existingPkg.active !== false : true,
       features: parsedFeatures.length > 0 ? parsedFeatures : ['Entrega Rápida', 'Qualidade Garantida'],
       createdAt: existingPkg?.createdAt || Date.now(),
@@ -307,18 +326,20 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
     }
   };
 
-  // Filtered packages
-  const filteredPackages = packages.filter((pkg) => {
-    const matchesCategory = categoryFilter === 'all' || pkg.category === categoryFilter;
-    const term = searchTerm.trim().toLowerCase();
-    const matchesSearch =
-      term === '' ||
-      safeDisplayText(pkg.name).toLowerCase().includes(term) ||
-      safeDisplayText(pkg.id).toLowerCase().includes(term) ||
-      safeDisplayText(pkg.serviceId).toLowerCase().includes(term) ||
-      safeDisplayText(pkg.highlightTag).toLowerCase().includes(term);
-    return matchesCategory && matchesSearch;
-  });
+  // Filtered & sorted packages (by sortOrder ASC, id ASC)
+  const filteredPackages = packages
+    .filter((pkg) => {
+      const matchesCategory = categoryFilter === 'all' || pkg.category === categoryFilter;
+      const term = searchTerm.trim().toLowerCase();
+      const matchesSearch =
+        term === '' ||
+        safeDisplayText(pkg.name).toLowerCase().includes(term) ||
+        safeDisplayText(pkg.id).toLowerCase().includes(term) ||
+        safeDisplayText(pkg.serviceId).toLowerCase().includes(term) ||
+        safeDisplayText(pkg.highlightTag).toLowerCase().includes(term);
+      return matchesCategory && matchesSearch;
+    })
+    .sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100) || a.id.localeCompare(b.id));
 
   const countSeguidores = packages.filter((p) => p.category === 'seguidores').length;
   const countCurtidas = packages.filter((p) => p.category === 'curtidas').length;
@@ -446,8 +467,8 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
               </div>
             </div>
 
-            {/* Row 1: Nome & Quantidade */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {/* Row 1: Nome, Quantidade & Ordem / Prioridade */}
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div className="sm:col-span-2 space-y-1.5">
                 <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
                   Nome do Pacote
@@ -472,6 +493,28 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
                   required
                   value={quantity}
                   onChange={(e) => setQuantity(parseInt(e.target.value, 10) || 0)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <label
+                    htmlFor="package-sort-order-input"
+                    className="block text-xs font-bold text-slate-300 uppercase tracking-wider"
+                  >
+                    Ordem / Prioridade
+                  </label>
+                  <span className="text-[10px] text-slate-400">1, 2, 3...</span>
+                </div>
+                <input
+                  id="package-sort-order-input"
+                  type="number"
+                  min={0}
+                  max={999999}
+                  value={sortOrder}
+                  onChange={(e) => setSortOrder(e.target.value)}
+                  placeholder="100"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500"
                 />
               </div>
@@ -857,7 +900,13 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
               >
                 {/* Card Top: Badges & Status Switch */}
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      title="Ordem / Prioridade na vitrine (menor número aparece primeiro)"
+                      className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-800/90 text-slate-300 border border-slate-700/80"
+                    >
+                      Ordem #{typeof pkg.sortOrder === 'number' && Number.isFinite(pkg.sortOrder) ? pkg.sortOrder : 100}
+                    </span>
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider bg-purple-500/15 text-purple-300 border border-purple-500/30">
                       {safeDisplayText(pkg.category, 'seguidores')}
                     </span>

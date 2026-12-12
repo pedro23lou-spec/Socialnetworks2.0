@@ -74,6 +74,16 @@ function sanitizeSavedPackages(raw: unknown): PackageItem[] {
         }
       }
 
+      const rawSortOrder = item.sortOrder ?? item.sort_order;
+      const parsedSortOrder =
+        rawSortOrder !== undefined && rawSortOrder !== null && String(rawSortOrder).trim() !== ''
+          ? Math.round(Number(rawSortOrder))
+          : NaN;
+      const sortOrder =
+        Number.isFinite(parsedSortOrder) && parsedSortOrder >= 0 && parsedSortOrder <= 999_999
+          ? parsedSortOrder
+          : 100;
+
       return {
         id,
         category,
@@ -92,6 +102,7 @@ function sanitizeSavedPackages(raw: unknown): PackageItem[] {
             : '101',
         ...(minPerPost !== undefined ? { minPerPost } : {}),
         ...(bump ? { bump } : {}),
+        sortOrder,
         features: Array.isArray(item.features)
           ? item.features.filter((f: unknown): f is string => typeof f === 'string' && f.trim().length > 0)
           : [],
@@ -102,7 +113,8 @@ function sanitizeSavedPackages(raw: unknown): PackageItem[] {
             : Date.now(),
       };
     })
-    .filter((item): item is PackageItem => item !== null);
+    .filter((item): item is PackageItem => item !== null)
+    .sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100) || a.id.localeCompare(b.id));
   return cleaned.length > 0 ? cleaned : DEFAULT_PACKAGES;
 }
 
@@ -335,9 +347,11 @@ function MainApp() {
   const handleSavePackage = (newOrUpdatedPkg: PackageItem) => {
     const prev = packagesRef.current;
     const exists = prev.some((p) => p.id === newOrUpdatedPkg.id);
-    const next = exists
-      ? prev.map((p) => (p.id === newOrUpdatedPkg.id ? newOrUpdatedPkg : p))
-      : [newOrUpdatedPkg, ...prev];
+    const next = (
+      exists
+        ? prev.map((p) => (p.id === newOrUpdatedPkg.id ? newOrUpdatedPkg : p))
+        : [...prev, newOrUpdatedPkg]
+    ).sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100) || a.id.localeCompare(b.id));
     packagesRef.current = next;
     setPackages(next);
     syncPackagesToBackend(next);

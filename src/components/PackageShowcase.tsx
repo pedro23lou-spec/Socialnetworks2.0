@@ -18,8 +18,10 @@ export const PackageShowcase: React.FC<PackageShowcaseProps> = ({
   onBuyPackage,
   onResetFilters,
 }) => {
-  // Only display active packages in the customer store
-  const activePackages = packages.filter((pkg) => pkg.active);
+  // Only display active packages in the customer store, ordered by sortOrder ASC, id ASC
+  const activePackages = packages
+    .filter((pkg) => pkg.active)
+    .sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100) || a.id.localeCompare(b.id));
 
   const countByCategory = {
     all: activePackages.length,

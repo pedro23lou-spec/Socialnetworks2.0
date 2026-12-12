@@ -95,6 +95,16 @@ export function sanitizeServerPackageItems(raw: unknown): PackageItem[] | undefi
       }
     }
 
+    const rawSortOrder = (item as any).sortOrder ?? (item as any).sort_order;
+    const parsedSortOrder =
+      rawSortOrder !== undefined && rawSortOrder !== null && String(rawSortOrder).trim() !== ''
+        ? Math.round(Number(rawSortOrder))
+        : NaN;
+    const sortOrder =
+      Number.isFinite(parsedSortOrder) && parsedSortOrder >= 0 && parsedSortOrder <= 999_999
+        ? parsedSortOrder
+        : 100;
+
     cleaned.push({
       id,
       category,
@@ -117,6 +127,7 @@ export function sanitizeServerPackageItems(raw: unknown): PackageItem[] | undefi
           : undefined,
       ...(minPerPost !== undefined ? { minPerPost } : {}),
       ...(bump ? { bump } : {}),
+      sortOrder,
       features: Array.isArray((item as any).features)
         ? (item as any).features.filter((f: unknown): f is string => typeof f === 'string' && f.trim().length > 0)
         : [],
@@ -128,6 +139,7 @@ export function sanitizeServerPackageItems(raw: unknown): PackageItem[] | undefi
     });
   }
 
+  cleaned.sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100) || a.id.localeCompare(b.id));
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
