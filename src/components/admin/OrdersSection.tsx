@@ -443,6 +443,13 @@ export const OrdersSection: React.FC<OrdersSectionProps> = ({
                     <span className="text-[11px] font-mono text-slate-400">
                       ID SMM: #{safeDisplayText(order.service_id, '101')}
                     </span>
+                    {order.bump_enabled && (
+                      <span className="text-[11px] font-mono font-semibold text-emerald-300 bg-emerald-950/60 border border-emerald-500/40 px-2 py-0.5 rounded-md">
+                        +Extra: {(Number(order.bump_quantity) || 0).toLocaleString('pt-BR')}{' '}
+                        {order.bump_type === 'views' ? 'Views' : 'Curtidas'}
+                        {order.bump_smm_order_id ? ` · #${safeDisplayText(order.bump_smm_order_id)}` : ''}
+                      </span>
+                    )}
                     {typeof order.initial_followers === 'number' &&
                       Number.isFinite(order.initial_followers) && (
                         <span className="text-[11px] font-mono font-semibold text-emerald-300 bg-emerald-950/50 border border-emerald-700/40 px-2 py-0.5 rounded-md">

@@ -219,46 +219,135 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       .slice(0, 48);
     const cleanPhoneDigits = rawWhatsapp.replace(/\D/g, '').slice(0, 15);
 
-    // Sanitize optional selected posts for Curtidas/Views split dispatch
-    const rawSelectedPosts = Array.isArray(body.selected_posts) ? body.selected_posts : [];
-    const validPostItems = rawSelectedPosts
-      .filter((item: any) => Boolean(item && typeof item === 'object' && typeof item.url === 'string'))
-      .map((item: any) => {
-        try {
-          const parsed = new URL(String(item.url).trim());
-          const host = parsed.hostname.toLowerCase();
-          const isIg =
-            parsed.protocol === 'https:' &&
-            (host === 'instagram.com' ||
-              host.endsWith('.instagram.com') ||
-              host === 'instagr.am' ||
-              host.endsWith('.instagr.am'));
-          if (!isIg) return null;
-          return {
-            url: parsed.toString(),
-            thumbnail: typeof item.thumbnail === 'string' ? item.thumbnail.trim().slice(0, 1000) : undefined,
-            is_video: item.is_video !== undefined ? Boolean(item.is_video) : undefined,
-          };
-        } catch {
-          return null;
-        }
-      })
-      .filter((p: any): p is { url: string; thumbnail?: string; is_video?: boolean } => p !== null)
-      .slice(0, 50);
-
-    const cleanedSelectedPosts =
-      validPostItems.length > 0
-        ? validPostItems.map((post, idx) => {
-            const baseQty = Math.floor(cleanQuantity / validPostItems.length);
-            const remainder = cleanQuantity % validPostItems.length;
+    // Sanitize optional selected posts & bump target posts (strict HTTPS instagram.com / instagr.am)
+    const sanitizePostTargets = (
+      rawList: unknown,
+      totalQty: number
+    ): Array<{
+      url: string;
+      quantity: number;
+      thumbnail?: string;
+      is_video?: boolean;
+    }> => {
+      const items = Array.isArray(rawList) ? rawList : [];
+      const validItems = items
+        .filter((item: any) => Boolean(item && typeof item === 'object' && typeof item.url === 'string'))
+        .map((item: any) => {
+          try {
+            const parsed = new URL(String(item.url).trim());
+            const host = parsed.hostname.toLowerCase();
+            const isIg =
+              parsed.protocol === 'https:' &&
+              (host === 'instagram.com' ||
+                host.endsWith('.instagram.com') ||
+                host === 'instagr.am' ||
+                host.endsWith('.instagr.am'));
+            if (!isIg) return null;
             return {
-              url: post.url,
-              quantity: Math.max(1, baseQty + (idx < remainder ? 1 : 0)),
-              ...(post.thumbnail ? { thumbnail: post.thumbnail } : {}),
-              ...(post.is_video !== undefined ? { is_video: post.is_video } : {}),
+              url: parsed.toString(),
+              thumbnail: typeof item.thumbnail === 'string' ? item.thumbnail.trim().slice(0, 1000) : undefined,
+              is_video: item.is_video !== undefined ? Boolean(item.is_video) : undefined,
             };
-          })
-        : undefined;
+          } catch {
+            return null;
+          }
+        })
+        .filter((p: any): p is { url: string; thumbnail?: string; is_video?: boolean } => p !== null)
+        .slice(0, 50);
+
+      if (validItems.length === 0) return [];
+      const safeQty = Math.max(1, Math.round(Number(totalQty) || 1));
+      const baseQty = Math.floor(safeQty / validItems.length);
+      const remainder = safeQty % validItems.length;
+      return validItems.map((post, idx) => ({
+        url: post.url,
+        quantity: Math.max(1, baseQty + (idx < remainder ? 1 : 0)),
+        ...(post.thumbnail ? { thumbnail: post.thumbnail } : {}),
+        ...(post.is_video !== undefined ? { is_video: post.is_video } : {}),
+      }));
+    };
+
+    const matchedPkg = Array.isArray(settings.packages)
+      ? settings.packages.find((p) => p.id === cleanPackageId)
+      : undefined;
+
+    const bumpRequested = body.bump_enabled === true;
+    let bumpEnabled = false;
+    let bumpType: 'curtidas' | 'views' | undefined;
+    let bumpQuantity: number | undefined;
+    let bumpPrice: number | undefined;
+    let bumpServiceId: string | undefined;
+    let bumpTargets:
+      | Array<{ url: string; quantity: number; thumbnail?: string; is_video?: boolean }>
+      | undefined;
+
+    if (bumpRequested) {
+      if (matchedPkg) {
+        if (!matchedPkg.bump || !matchedPkg.bump.enabled) {
+          return sendJson(res, 400, {
+            success: false,
+            error: 'Este pacote não possui extra adicional ativo.',
+          });
+        }
+        bumpEnabled = true;
+        bumpType = matchedPkg.bump.type === 'views' ? 'views' : 'curtidas';
+        bumpQuantity = Math.max(
+          1,
+          Math.min(10_000_000, Math.round(Number(matchedPkg.bump.quantity) || 1))
+        );
+        bumpPrice = Math.max(0, Number(Number(matchedPkg.bump.price || 0).toFixed(2)));
+        const pkgBumpSvc = String(matchedPkg.bump.serviceId || '')
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 32);
+        bumpServiceId = pkgBumpSvc || undefined;
+      } else {
+        const rawBumpQty = Math.round(Number(body.bump_quantity) || 0);
+        const rawBumpPrice = Number(body.bump_price);
+        if (
+          !Number.isFinite(rawBumpQty) ||
+          rawBumpQty <= 0 ||
+          rawBumpQty > 10_000_000 ||
+          !Number.isFinite(rawBumpPrice) ||
+          rawBumpPrice < 0 ||
+          rawBumpPrice > 100_000
+        ) {
+          return sendJson(res, 400, {
+            success: false,
+            error: 'Dados inválidos para o extra adicional.',
+          });
+        }
+        bumpEnabled = true;
+        bumpType = body.bump_type === 'views' ? 'views' : 'curtidas';
+        bumpQuantity = rawBumpQty;
+        bumpPrice = Number(rawBumpPrice.toFixed(2));
+        const clientBumpSvc = String(body.bump_service_id || '')
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 32);
+        bumpServiceId = clientBumpSvc || undefined;
+      }
+
+      const cleanedBumpTargets = sanitizePostTargets(body.bump_targets, bumpQuantity);
+      if (cleanedBumpTargets.length === 0) {
+        return sendJson(res, 400, {
+          success: false,
+          error: 'Selecione ao menos uma publicação válida do Instagram para o extra.',
+        });
+      }
+      bumpTargets = cleanedBumpTargets;
+    }
+
+    const effectiveAmountCents = matchedPkg
+      ? Math.max(
+          1,
+          Math.round(
+            (Number(matchedPkg.price || 0) + (bumpEnabled ? bumpPrice || 0 : 0)) * 100
+          )
+        )
+      : parsedAmount.amountCents;
+    const effectiveAmountReais = Number((effectiveAmountCents / 100).toFixed(2));
+
+    const cleanedPostsList = sanitizePostTargets(body.selected_posts, cleanQuantity);
+    const cleanedSelectedPosts = cleanedPostsList.length > 0 ? cleanedPostsList : undefined;
 
     const rawInitialFollowers = body.initial_followers ?? body.customer?.followers_count;
     const parsedInitialFollowers =
@@ -282,10 +371,20 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       pacote_nome: cleanPackageName,
       pacote_categoria: cleanCategoria,
       quantidade: cleanQuantity,
-      valor: parsedAmount.amountReais,
+      valor: effectiveAmountReais,
       service_id: cleanServiceId,
       ...(cleanedSelectedPosts ? { selected_posts: cleanedSelectedPosts } : {}),
       ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
+      ...(bumpEnabled
+        ? {
+            bump_enabled: true,
+            bump_type: bumpType,
+            bump_quantity: bumpQuantity,
+            bump_price: bumpPrice,
+            ...(bumpServiceId ? { bump_service_id: bumpServiceId } : {}),
+            ...(bumpTargets ? { bump_targets: bumpTargets } : {}),
+          }
+        : { bump_enabled: false }),
       payment_status: 'pending',
       smm_status: 'pending',
       checkout_id: orderId,
@@ -322,7 +421,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       items: [
         {
           quantity: 1,
-          price: parsedAmount.amountCents,
+          price: effectiveAmountCents,
           description: neutralInfinitePayDescription,
         },
       ],
@@ -333,6 +432,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         package_name: neutralInfinitePayDescription,
         whatsapp: cleanPhoneDigits,
         quantity: cleanQuantity,
+        ...(bumpEnabled ? { bump_enabled: true, bump_quantity: bumpQuantity } : {}),
         ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
       },
     };
@@ -345,7 +445,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       items: [
         {
           quantity: 1,
-          price: parsedAmount.amountCents,
+          price: effectiveAmountCents,
           description: neutralInfinitePayDescription,
         },
       ],
@@ -385,13 +485,13 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
 
     // Never fall back to bare static link (https://link.infinitepay.io/<handle>)
     if (!checkoutUrl || !isValidInfinitePayCheckoutUrl(checkoutUrl, cleanHandle)) {
-      const formattedPrice = parsedAmount.amountReais.toFixed(2).replace('.', ',');
+      const formattedPrice = effectiveAmountReais.toFixed(2).replace('.', ',');
       return sendJson(res, 502, {
         success: false,
         code: 'CHECKOUT_LINK_FAILED',
         order_id: orderId,
         order: saved.order,
-        amount_cents: parsedAmount.amountCents,
+        amount_cents: effectiveAmountCents,
         storageDriver: saved.driver,
         error: `Não foi possível gerar o link de pagamento com valor exato (R$ ${formattedPrice}) na InfinitePay. Tente novamente em instantes.`,
         detail: lastError || 'Resposta sem URL de checkout válida.',
@@ -414,8 +514,8 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       checkout_url: checkoutUrl,
       url: checkoutUrl,
       handle: cleanHandle,
-      amount: parsedAmount.amountReais,
-      amount_cents: parsedAmount.amountCents,
+      amount: effectiveAmountReais,
+      amount_cents: effectiveAmountCents,
       redirect_url: redirectUrl,
       order: patched.order || saved.order,
       pedido: patched.order || saved.order,

@@ -15,6 +15,7 @@ import {
   Play,
   Image as ImageIcon,
   CheckCircle2,
+  Sparkles,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { getSavedPedidos, LOCAL_ORDERS_KEY } from '../services/ordersService';
@@ -299,6 +300,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [formValidationError, setFormValidationError] = useState<string | null>(null);
   const [checkoutErrorDetail, setCheckoutErrorDetail] = useState<string | null>(null);
 
+  // Order Bump (Extra Curtidas / Views) state
+  const [bumpChecked, setBumpChecked] = useState(false);
+  const [bumpSelectedPostUrls, setBumpSelectedPostUrls] = useState<string[]>([]);
+  const [bumpManualPostUrl, setBumpManualPostUrl] = useState('');
+  const [bumpSelectionWarning, setBumpSelectionWarning] = useState<string | null>(null);
+
   // Order Identifiers
   const [orderId, setOrderId] = useState('');
   const [orderKey, setOrderKey] = useState('');
@@ -322,6 +329,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setFailedThumbMap({});
     setFormValidationError(null);
     setCheckoutErrorDetail(null);
+
+    setBumpChecked(false);
+    setBumpSelectedPostUrls([]);
+    setBumpManualPostUrl('');
+    setBumpSelectionWarning(null);
 
     const cachedEntry = instagramVerificationEnabled
       ? getLastVerifiedInstagramEntry()
@@ -413,8 +425,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setVerifiedProfile(null);
     setFetchedPosts([]);
     setSelectedPostUrls([]);
+    setBumpSelectedPostUrls([]);
     setProfileError(null);
     setPostSelectionWarning(null);
+    setBumpSelectionWarning(null);
     setFormValidationError(null);
     setCheckoutErrorDetail(null);
   };
@@ -444,6 +458,38 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     minPerPost
   );
 
+  const bumpConfig =
+    packageItem.bump &&
+    packageItem.bump.enabled &&
+    Number(packageItem.bump.quantity) > 0 &&
+    Number(packageItem.bump.price) >= 0
+      ? packageItem.bump
+      : null;
+  const isBumpActive = Boolean(bumpConfig && bumpChecked);
+  const bumpUnitLabel = bumpConfig?.type === 'views' ? 'views' : 'curtidas';
+  const bumpTitleLabel = bumpConfig?.type === 'views' ? 'Views' : 'Curtidas';
+  const bumpMinPerPost = bumpConfig
+    ? bumpConfig.type === 'views'
+      ? Math.min(100, Math.max(1, Math.round(bumpConfig.quantity)))
+      : Math.min(50, Math.max(1, Math.round(bumpConfig.quantity)))
+    : 1;
+  const bumpSelectedPostObjects = fetchedPosts.filter((post) =>
+    bumpSelectedPostUrls.includes(post.url)
+  );
+  const bumpSplitInfo = bumpConfig
+    ? computePostSplitDistribution(
+        bumpConfig.quantity,
+        bumpSelectedPostObjects,
+        bumpMinPerPost
+      )
+    : {
+        maxSelectablePosts: 1,
+        perPostBase: 0,
+        hasRemainder: false,
+        isBelowMinimum: false,
+        allocations: [],
+      };
+
   const applyVerifiedResult = (
     profile: VerifiedInstagramProfile,
     posts: VerifiedInstagramPost[]
@@ -460,6 +506,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setSelectedPostUrls([posts[0].url]);
     } else {
       setSelectedPostUrls([]);
+    }
+
+    // Pre-select the first post automatically for checked Order Bump using cached/loaded posts
+    if (!profile.is_private && bumpChecked && bumpConfig && posts.length > 0) {
+      setBumpSelectedPostUrls((prev) => (prev.length > 0 ? prev : [posts[0].url]));
+    } else if (profile.is_private) {
+      setBumpSelectedPostUrls([]);
     }
   };
 
@@ -613,6 +666,54 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setSelectedPostUrls((prev) => [...prev, postUrl]);
   };
 
+  const handleToggleBump = () => {
+    if (!bumpConfig) return;
+    setBumpSelectionWarning(null);
+    setFormValidationError(null);
+    setCheckoutErrorDetail(null);
+
+    setBumpChecked((prev) => {
+      const next = !prev;
+      if (
+        next &&
+        instagramVerificationEnabled &&
+        verifiedProfile &&
+        !verifiedProfile.is_private &&
+        fetchedPosts.length > 0 &&
+        bumpSelectedPostUrls.length === 0
+      ) {
+        setBumpSelectedPostUrls([fetchedPosts[0].url]);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleBumpPost = (postUrl: string) => {
+    if (!bumpConfig) return;
+    setBumpSelectionWarning(null);
+    setFormValidationError(null);
+
+    if (bumpSelectedPostUrls.includes(postUrl)) {
+      setBumpSelectedPostUrls((prev) => prev.filter((u) => u !== postUrl));
+      return;
+    }
+
+    const nextCount = bumpSelectedPostUrls.length + 1;
+    const perPostAfterAdd = Math.floor(bumpConfig.quantity / nextCount);
+    if (perPostAfterAdd < bumpMinPerPost) {
+      setBumpSelectionWarning(
+        `Limite atingido: este extra exige no mínimo ${bumpMinPerPost.toLocaleString(
+          'pt-BR'
+        )} ${bumpUnitLabel} por publicação (máximo ${bumpSplitInfo.maxSelectablePosts} ${
+          bumpSplitInfo.maxSelectablePosts === 1 ? 'post' : 'posts'
+        }).`
+      );
+      return;
+    }
+
+    setBumpSelectedPostUrls((prev) => [...prev, postUrl]);
+  };
+
   const handleWhatsappChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     let value = e.target.value.replace(/\D/g, '');
     if (value.length > 11) value = value.slice(0, 11);
@@ -654,15 +755,43 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     ? true
     : splitInfo.allocations.length > 0 && !splitInfo.isBelowMinimum;
 
+  const parsedBumpManual = formatInstagramTarget(bumpManualPostUrl.trim());
+  const isBumpManualValid = Boolean(
+    bumpManualPostUrl.trim().length >= 5 && parsedBumpManual.link
+  );
+  const hasValidBumpSelection = !isBumpActive
+    ? true
+    : instagramVerificationEnabled
+    ? bumpSplitInfo.allocations.length > 0 && !bumpSplitInfo.isBelowMinimum
+    : isBumpManualValid;
+
   const shouldSendSelectedPosts = Boolean(
     instagramVerificationEnabled && !isFollowers && splitInfo.allocations.length > 0
   );
 
+  const bumpTargetsToSend: SelectedPostSplit[] =
+    isBumpActive && bumpConfig
+      ? instagramVerificationEnabled
+        ? bumpSplitInfo.allocations
+        : parsedBumpManual.link
+        ? [{ url: parsedBumpManual.link, quantity: bumpConfig.quantity }]
+        : []
+      : [];
+
+  const totalOrderReais = Number(
+    (packageItem.price + (isBumpActive && bumpConfig ? bumpConfig.price : 0)).toFixed(2)
+  );
+
   const whatsappDigits = whatsapp.replace(/\D/g, '');
   const canProceedToBuy = instagramVerificationEnabled
-    ? Boolean(hasPublicVerifiedProfile && hasValidPostSelection && whatsappDigits.length >= 10)
-    : Boolean(isDirectTargetValid && whatsappDigits.length >= 10);
-  const formattedPrice = packageItem.price.toFixed(2).replace('.', ',');
+    ? Boolean(
+        hasPublicVerifiedProfile &&
+          hasValidPostSelection &&
+          hasValidBumpSelection &&
+          whatsappDigits.length >= 10
+      )
+    : Boolean(isDirectTargetValid && hasValidBumpSelection && whatsappDigits.length >= 10);
+  const formattedPrice = totalOrderReais.toFixed(2).replace('.', ',');
 
   // Form Submit: Persists pending order first, generates exact-amount InfinitePay checkout link,
   // and NEVER falls back to the bare https://link.infinitepay.io/<handle> (R$ 0,00) page.
@@ -701,13 +830,37 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           return;
         }
       }
-    } else if (!isDirectTargetValid) {
-      setFormValidationError(
-        isFollowers
-          ? 'Por favor, informe seu @perfil ou link do Instagram.'
-          : 'Por favor, informe o link da publicação ou seu @perfil no Instagram.'
-      );
-      return;
+
+      if (isBumpActive && bumpConfig) {
+        if (bumpSplitInfo.allocations.length === 0) {
+          setFormValidationError(
+            `Selecione ao menos 1 publicação para receber seu extra de ${bumpTitleLabel}.`
+          );
+          return;
+        }
+        if (bumpSplitInfo.isBelowMinimum) {
+          setFormValidationError(
+            `Quantidade por publicação do extra abaixo do mínimo (${bumpMinPerPost} ${bumpUnitLabel}). Selecione menos publicações.`
+          );
+          return;
+        }
+      }
+    } else {
+      if (!isDirectTargetValid) {
+        setFormValidationError(
+          isFollowers
+            ? 'Por favor, informe seu @perfil ou link do Instagram.'
+            : 'Por favor, informe o link da publicação ou seu @perfil no Instagram.'
+        );
+        return;
+      }
+
+      if (isBumpActive && !isBumpManualValid) {
+        setFormValidationError(
+          `Informe o link da publicação para receber seu extra de ${bumpTitleLabel}.`
+        );
+        return;
+      }
     }
 
     if (whatsappDigits.length < 10) {
@@ -715,7 +868,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       return;
     }
 
-    const amountCents = toAmountInCents(packageItem.price);
+    const amountCents = toAmountInCents(totalOrderReais);
     if (!amountCents) {
       setFormValidationError(
         'O valor deste pacote é inválido. Recarregue a página ou escolha outro pacote.'
@@ -736,6 +889,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       verifiedProfile.followers_count >= 0
         ? Math.round(verifiedProfile.followers_count)
         : undefined;
+
+    const bumpPayloadFields =
+      isBumpActive && bumpConfig
+        ? {
+            bump_enabled: true,
+            bump_type: bumpConfig.type,
+            bump_quantity: bumpConfig.quantity,
+            bump_price: Number(bumpConfig.price.toFixed(2)),
+            ...(bumpConfig.serviceId ? { bump_service_id: bumpConfig.serviceId } : {}),
+            bump_targets: bumpTargetsToSend,
+          }
+        : {};
 
     // 1. Cache pending order locally so the return page can display summary even if offline;
     //    the serverless handler /api/checkout/create persists it atomically in the DB first.
@@ -760,6 +925,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         ? { selected_posts: splitInfo.allocations }
         : {}),
       ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
+      ...bumpPayloadFields,
       data_hora: new Date().toLocaleString('pt-BR'),
     };
     cacheOrderLocally(initialPedido);
@@ -794,6 +960,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             ? { selected_posts: splitInfo.allocations }
             : {}),
           ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
+          ...bumpPayloadFields,
           customer: {
             name: targetHandleDisplay,
             whatsapp: whatsapp.replace(/\D/g, ''),
@@ -881,7 +1048,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       pacote_nome: packageItem.name,
       pacote_categoria: packageItem.category,
       quantidade: packageItem.quantity,
-      valor: packageItem.price,
+      valor: totalOrderReais,
       payment_status: 'approved',
       status_pagamento: 'Aprovado',
       smm_status: serverOrder?.smm_status || 'pending',
@@ -895,6 +1062,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       Number.isFinite(verifiedProfile.followers_count) &&
       verifiedProfile.followers_count >= 0
         ? { initial_followers: Math.round(verifiedProfile.followers_count) }
+        : {}),
+      ...(isBumpActive && bumpConfig
+        ? {
+            bump_enabled: true,
+            bump_type: bumpConfig.type,
+            bump_quantity: bumpConfig.quantity,
+            bump_price: Number(bumpConfig.price.toFixed(2)),
+            ...(bumpConfig.serviceId ? { bump_service_id: bumpConfig.serviceId } : {}),
+            bump_targets: bumpTargetsToSend,
+            bump_smm_order_id: serverOrder?.bump_smm_order_id,
+          }
         : {}),
       data_hora: new Date().toLocaleString('pt-BR'),
     });
@@ -1290,6 +1468,200 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </div>
                 )}
 
+                {/* Order Bump (Extra configurável de Curtidas ou Views) */}
+                {bumpConfig && (
+                  <div
+                    className={`rounded-xl border-2 p-3.5 transition-all space-y-3 ${
+                      isBumpActive
+                        ? 'bg-gradient-to-br from-emerald-950/60 via-slate-900 to-purple-950/40 border-emerald-400 shadow-lg shadow-emerald-950/40'
+                        : 'bg-slate-900/90 border-emerald-500/40 hover:border-emerald-400/70'
+                    }`}
+                  >
+                    <label className="flex items-start gap-3 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={bumpChecked}
+                        onChange={handleToggleBump}
+                        className="mt-0.5 w-4 h-4 rounded border-emerald-500/60 bg-slate-950 text-emerald-500 focus:ring-emerald-500 focus:ring-offset-0 cursor-pointer shrink-0"
+                      />
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-white">
+                            <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span>
+                              +{bumpConfig.quantity.toLocaleString('pt-BR')} {bumpTitleLabel}
+                            </span>
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-extrabold font-mono shrink-0">
+                            +R$ {bumpConfig.price.toFixed(2).replace('.', ',')}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-300 mt-1 leading-snug">
+                          Aproveite para incluir {bumpConfig.quantity.toLocaleString('pt-BR')}{' '}
+                          {bumpUnitLabel} extras em uma ou mais publicações deste mesmo pedido.
+                        </p>
+                      </div>
+                    </label>
+
+                    {/* Auto-expanded post selection grid / target input when Order Bump is checked */}
+                    {isBumpActive && (
+                      <div className="pt-2.5 border-t border-emerald-500/25 space-y-3">
+                        {instagramVerificationEnabled ? (
+                          !verifiedProfile ? (
+                            <p className="text-xs text-amber-200/90 leading-snug">
+                              Digite seu <strong>@perfil</strong> acima e clique em{' '}
+                              <strong>Verificar Perfil</strong> para escolher os posts que vão receber os +{bumpConfig.quantity.toLocaleString('pt-BR')} {bumpUnitLabel}.
+                            </p>
+                          ) : verifiedProfile.is_private ? (
+                            <p className="text-xs text-rose-300 leading-snug">
+                              Deixe seu perfil público e verifique novamente para selecionar as publicações do extra.
+                            </p>
+                          ) : fetchedPosts.length === 0 ? (
+                            <div className="p-3 rounded-lg bg-amber-950/50 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2">
+                              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                              <span>
+                                Nenhuma publicação pública encontrada para enviar o extra de {bumpTitleLabel}.
+                              </span>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="text-xs font-bold text-white">
+                                  Escolha os posts para o extra ({bumpSelectedPostUrls.length}/
+                                  {bumpSplitInfo.maxSelectablePosts} máx.)
+                                </div>
+                                <div className="text-[11px] text-emerald-300 font-medium">
+                                  Mínimo: {bumpMinPerPost.toLocaleString('pt-BR')} {bumpUnitLabel}/post
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 items-start max-h-60 overflow-y-auto pr-1">
+                                {fetchedPosts.map((post) => {
+                                  const selectedIdx = bumpSelectedPostUrls.indexOf(post.url);
+                                  const isSelected = selectedIdx >= 0;
+                                  const canAddAnother =
+                                    Math.floor(
+                                      bumpConfig.quantity / (bumpSelectedPostUrls.length + 1)
+                                    ) >= bumpMinPerPost;
+                                  const isBlockedFromAdding = !isSelected && !canAddAnother;
+                                  const allocatedQty = isSelected
+                                    ? bumpSplitInfo.allocations.find((a) => a.url === post.url)
+                                        ?.quantity || 0
+                                    : 0;
+
+                                  const thumbFallbackState = failedThumbMap[post.id];
+                                  const thumbSrc =
+                                    thumbFallbackState === 'none'
+                                      ? ''
+                                      : thumbFallbackState === 'direct'
+                                      ? post.thumbnail
+                                      : post.thumbnail_proxy || post.thumbnail;
+
+                                  return (
+                                    <div
+                                      key={`bump-${post.id}`}
+                                      className="flex flex-col items-center gap-1.5"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => handleToggleBumpPost(post.url)}
+                                        title={
+                                          isBlockedFromAdding
+                                            ? `Mínimo de ${bumpMinPerPost} ${bumpUnitLabel} por publicação atingido`
+                                            : isSelected
+                                            ? 'Clique para remover seleção'
+                                            : 'Clique para selecionar publicação'
+                                        }
+                                        className={`relative w-full aspect-square rounded-xl overflow-hidden border-2 transition-all group cursor-pointer bg-slate-900 ${
+                                          isSelected
+                                            ? 'border-emerald-400 ring-2 ring-emerald-400/30'
+                                            : isBlockedFromAdding
+                                            ? 'border-slate-800 opacity-45 hover:border-amber-500/50'
+                                            : 'border-slate-800 hover:border-emerald-400/70'
+                                        }`}
+                                      >
+                                        {thumbSrc ? (
+                                          <img
+                                            src={thumbSrc}
+                                            alt="Miniatura da publicação"
+                                            referrerPolicy="no-referrer"
+                                            onError={() => {
+                                              setFailedThumbMap((prev) => ({
+                                                ...prev,
+                                                [post.id]:
+                                                  !prev[post.id] &&
+                                                  post.thumbnail &&
+                                                  post.thumbnail_proxy
+                                                    ? 'direct'
+                                                    : 'none',
+                                              }));
+                                            }}
+                                            className="w-full h-full object-cover"
+                                          />
+                                        ) : (
+                                          <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-500">
+                                            <ImageIcon className="w-6 h-6" />
+                                          </div>
+                                        )}
+
+                                        {post.is_video && (
+                                          <div className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-bold flex items-center gap-0.5">
+                                            <Play className="w-2.5 h-2.5 fill-white" />
+                                            <span>Vídeo</span>
+                                          </div>
+                                        )}
+
+                                        {isSelected && (
+                                          <div className="absolute top-1.5 left-1.5 w-5 h-5 rounded-full bg-emerald-400 text-slate-950 flex items-center justify-center shadow">
+                                            <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                          </div>
+                                        )}
+                                      </button>
+
+                                      {isSelected && allocatedQty > 0 && (
+                                        <span className="w-full py-0.5 px-2 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-extrabold font-mono text-center truncate">
+                                          +{allocatedQty.toLocaleString('pt-BR')}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              {bumpSelectionWarning && (
+                                <div
+                                  role="status"
+                                  className="p-2.5 rounded-lg bg-amber-950/60 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2"
+                                >
+                                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                                  <span>{safeDisplayText(bumpSelectionWarning)}</span>
+                                </div>
+                              )}
+                            </>
+                          )
+                        ) : (
+                          <div>
+                            <label className="block text-[11px] font-bold text-emerald-300 uppercase tracking-wider mb-1">
+                              Link da Publicação para o Extra ({bumpTitleLabel}) *
+                            </label>
+                            <input
+                              type="text"
+                              value={bumpManualPostUrl}
+                              onChange={(e) => {
+                                setBumpManualPostUrl(e.target.value);
+                                setFormValidationError(null);
+                              }}
+                              placeholder="https://instagram.com/p/..."
+                              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-emerald-500/40 text-white text-xs focus:outline-none focus:border-emerald-400"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Field 2: WhatsApp */}
                 <div>
                   <label className="block text-xs font-bold text-slate-200 uppercase tracking-wider mb-1.5">
@@ -1379,6 +1751,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <div className="text-base font-bold text-white mt-0.5 truncate">
                     {packageItem.name}
                   </div>
+                  {isBumpActive && bumpConfig && (
+                    <div className="text-[11px] font-semibold text-emerald-300 truncate">
+                      + Extra: +{bumpConfig.quantity.toLocaleString('pt-BR')} {bumpTitleLabel}
+                    </div>
+                  )}
                   <div className="text-xs text-slate-400 truncate font-mono">
                     {targetHandleDisplay}
                   </div>
@@ -1453,7 +1830,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
                 <div className="flex justify-between items-center pb-2 border-b border-slate-800">
                   <span className="text-slate-400">Pacote:</span>
-                  <span className="font-bold text-white">{packageItem.name}</span>
+                  <span className="font-bold text-white text-right">
+                    {packageItem.name}
+                    {isBumpActive && bumpConfig
+                      ? ` + ${bumpConfig.quantity.toLocaleString('pt-BR')} ${bumpTitleLabel}`
+                      : ''}
+                  </span>
                 </div>
                 <div className="flex justify-between items-center pb-2 border-b border-slate-800">
                   <span className="text-slate-400">Valor Pago:</span>

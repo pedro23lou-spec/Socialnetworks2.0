@@ -68,6 +68,52 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
           ? parsedInitialFollowers
           : undefined;
 
+      const sanitizeIgTargets = (rawList: unknown, totalQty: number) => {
+        const items = Array.isArray(rawList) ? rawList : [];
+        const valid = items
+          .filter((item: any) => Boolean(item && typeof item === 'object' && typeof item.url === 'string'))
+          .map((item: any) => {
+            try {
+              const parsed = new URL(String(item.url).trim());
+              const host = parsed.hostname.toLowerCase();
+              const isIg =
+                parsed.protocol === 'https:' &&
+                (host === 'instagram.com' ||
+                  host.endsWith('.instagram.com') ||
+                  host === 'instagr.am' ||
+                  host.endsWith('.instagr.am'));
+              if (!isIg) return null;
+              return {
+                url: parsed.toString(),
+                thumbnail:
+                  typeof item.thumbnail === 'string' ? item.thumbnail.trim().slice(0, 1000) : undefined,
+                is_video: item.is_video !== undefined ? Boolean(item.is_video) : undefined,
+              };
+            } catch {
+              return null;
+            }
+          })
+          .filter((p: any): p is { url: string; thumbnail?: string; is_video?: boolean } => p !== null)
+          .slice(0, 50);
+        if (valid.length === 0) return undefined;
+        const safeQty = Math.max(1, Math.round(Number(totalQty) || 1));
+        const base = Math.floor(safeQty / valid.length);
+        const rem = safeQty % valid.length;
+        return valid.map((p, idx) => ({
+          url: p.url,
+          quantity: Math.max(1, base + (idx < rem ? 1 : 0)),
+          ...(p.thumbnail ? { thumbnail: p.thumbnail } : {}),
+          ...(p.is_video !== undefined ? { is_video: p.is_video } : {}),
+        }));
+      };
+
+      const cleanQty = Math.max(0, Math.round(Number(body.quantidade) || 0));
+      const cleanSelectedPosts = sanitizeIgTargets(body.selected_posts, cleanQty || 1);
+      const bumpEnabled = body.bump_enabled === true;
+      const bumpQty = Math.max(0, Math.min(10_000_000, Math.round(Number(body.bump_quantity) || 0)));
+      const bumpPrice = Math.max(0, Math.min(100_000, Number(Number(body.bump_price || 0).toFixed(2))));
+      const bumpTargets = bumpEnabled ? sanitizeIgTargets(body.bump_targets, bumpQty || 1) : undefined;
+
       const payload: Record<string, any> = {
         id,
         chave_pedido: String(
@@ -81,10 +127,27 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
           body.pacote_categoria === 'curtidas' || body.pacote_categoria === 'views'
             ? body.pacote_categoria
             : 'seguidores',
-        quantidade: Math.max(0, Math.round(Number(body.quantidade) || 0)),
+        quantidade: cleanQty,
         valor: Math.max(0, Number(body.valor) || 0),
         service_id: body.service_id ? String(body.service_id).slice(0, 32) : undefined,
+        ...(cleanSelectedPosts ? { selected_posts: cleanSelectedPosts } : {}),
         ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
+        ...(bumpEnabled
+          ? {
+              bump_enabled: true,
+              bump_type: body.bump_type === 'views' ? 'views' : 'curtidas',
+              bump_quantity: bumpQty,
+              bump_price: Number.isFinite(bumpPrice) ? bumpPrice : 0,
+              ...(body.bump_service_id
+                ? {
+                    bump_service_id: String(body.bump_service_id)
+                      .replace(/[^a-zA-Z0-9_-]/g, '')
+                      .slice(0, 32),
+                  }
+                : {}),
+              ...(bumpTargets ? { bump_targets: bumpTargets } : {}),
+            }
+          : {}),
         checkout_id: body.checkout_id ? String(body.checkout_id).slice(0, 128) : id,
         transaction_id: body.transaction_id ? String(body.transaction_id).slice(0, 128) : id,
         checkout_url: body.checkout_url ? String(body.checkout_url).slice(0, 2048) : undefined,

@@ -32,6 +32,13 @@ CREATE TABLE IF NOT EXISTS pedidos (
   smm_response_log TEXT,
   pix_end_to_end_id VARCHAR(128),
   initial_followers INTEGER DEFAULT NULL,
+  bump_enabled BOOLEAN DEFAULT FALSE,
+  bump_type VARCHAR(32),
+  bump_quantity INTEGER,
+  bump_price NUMERIC(10,2),
+  bump_service_id VARCHAR(32),
+  bump_targets JSONB DEFAULT NULL,
+  bump_smm_order_id TEXT,
   data_hora TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
@@ -317,6 +324,46 @@ export function sanitizeOrder(p: any): Pedido {
     Number.isFinite(Number(p.initial_followers)) &&
     Number(p.initial_followers) >= 0
       ? { initial_followers: Math.round(Number(p.initial_followers)) }
+      : {}),
+    ...(p?.bump_enabled === true
+      ? {
+          bump_enabled: true,
+          bump_type: p?.bump_type === 'views' ? ('views' as const) : ('curtidas' as const),
+          ...(Number.isFinite(Number(p?.bump_quantity)) && Number(p.bump_quantity) > 0
+            ? { bump_quantity: Math.round(Number(p.bump_quantity)) }
+            : {}),
+          ...(Number.isFinite(Number(p?.bump_price)) && Number(p.bump_price) >= 0
+            ? { bump_price: Number(Number(p.bump_price).toFixed(2)) }
+            : {}),
+          ...(p?.bump_service_id !== undefined &&
+          p?.bump_service_id !== null &&
+          safeDisplayText(p.bump_service_id, '').trim() !== ''
+            ? { bump_service_id: safeDisplayText(p.bump_service_id, '').trim() }
+            : {}),
+          ...(Array.isArray(p?.bump_targets) && p.bump_targets.length > 0
+            ? {
+                bump_targets: p.bump_targets
+                  .filter(
+                    (item: any) =>
+                      Boolean(item && typeof item === 'object' && typeof item.url === 'string' && Number(item.quantity) > 0)
+                  )
+                  .map((item: any) => ({
+                    url: safeDisplayText(item.url, '').trim(),
+                    quantity: Math.round(Number(item.quantity)),
+                    ...(typeof item.thumbnail === 'string' && item.thumbnail.trim()
+                      ? { thumbnail: safeDisplayText(item.thumbnail, '').trim() }
+                      : {}),
+                    ...(item.is_video !== undefined ? { is_video: Boolean(item.is_video) } : {}),
+                  }))
+                  .filter((item: any) => item.url && item.quantity > 0),
+              }
+            : {}),
+          ...(p?.bump_smm_order_id !== undefined &&
+          p?.bump_smm_order_id !== null &&
+          safeDisplayText(p.bump_smm_order_id, '').trim() !== ''
+            ? { bump_smm_order_id: safeDisplayText(p.bump_smm_order_id, '').trim() }
+            : {}),
+        }
       : {}),
     data_hora: safeDisplayText(p?.data_hora, new Date().toLocaleString('pt-BR')) || new Date().toLocaleString('pt-BR'),
   };

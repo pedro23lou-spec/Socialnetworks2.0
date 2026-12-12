@@ -1,7 +1,12 @@
 import { isRequestAuthenticatedAdmin } from '../../server-lib/auth.js';
-import { dbGetOrderById, dbPatchOrder, getActiveStorageDriver } from '../../server-lib/db.js';
+import {
+  dbGetOrderById,
+  dbGetSettings,
+  dbPatchOrder,
+  getActiveStorageDriver,
+} from '../../server-lib/db.js';
 import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../../server-lib/http.js';
-import { dispatchOrderToSmmProvider } from '../../server-lib/smm.js';
+import { dispatchOrderWithBump } from '../../server-lib/smm.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {
@@ -36,38 +41,90 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       const lookup = await dbGetOrderById(localOrderId);
       existingOrder = lookup.order;
 
-      // Prevent accidental duplicate SMM order if smm_order_id already exists
-      if (existingOrder?.smm_order_id && !forceResend) {
+      const hasMainOrder = Boolean(
+        existingOrder?.smm_order_id && String(existingOrder.smm_order_id).trim().length > 0
+      );
+      const needsBumpRetry = Boolean(
+        existingOrder?.bump_enabled &&
+          !(existingOrder?.bump_smm_order_id && String(existingOrder.bump_smm_order_id).trim().length > 0)
+      );
+
+      // Prevent accidental duplicate SMM order if main (and bump, when enabled) already exist
+      if (hasMainOrder && !needsBumpRetry && !forceResend) {
         return sendJson(res, 200, {
           success: true,
           duplicate_prevented: true,
-          order: existingOrder.smm_order_id,
-          smm_order_id: existingOrder.smm_order_id,
-          smm_status: existingOrder.smm_status,
-          payment_status: existingOrder.payment_status,
+          order: existingOrder!.smm_order_id,
+          smm_order_id: existingOrder!.smm_order_id,
+          bump_smm_order_id: existingOrder!.bump_smm_order_id,
+          smm_status: existingOrder!.smm_status,
+          payment_status: existingOrder!.payment_status,
           pedido: existingOrder,
-          message: `Ordem #${existingOrder.smm_order_id} já foi enviada anteriormente para a Up Mídias (duplicidade evitada).`,
+          message: `Ordem #${existingOrder!.smm_order_id} já foi enviada anteriormente para a Up Mídias (duplicidade evitada).`,
           storageDriver: lookup.driver,
         });
       }
     }
 
+    const snapshot = body.orderSnapshot && typeof body.orderSnapshot === 'object' ? body.orderSnapshot : {};
     const service =
       body.service ??
       body.service_id ??
       existingOrder?.service_id ??
+      snapshot?.service_id ??
       (existingOrder?.pacote_categoria === 'seguidores' ? '101' : '102');
-    const link = body.link ?? existingOrder?.cliente_instagram ?? '';
-    const quantity = Number(body.quantity ?? existingOrder?.quantidade ?? 0);
+    const link = body.link ?? existingOrder?.cliente_instagram ?? snapshot?.cliente_instagram ?? '';
+    const quantity = Number(body.quantity ?? existingOrder?.quantidade ?? snapshot?.quantidade ?? 0);
     const selectedPosts = Array.isArray(body.selected_posts)
       ? body.selected_posts
-      : existingOrder?.selected_posts;
+      : existingOrder?.selected_posts ?? snapshot?.selected_posts;
 
-    const dispatch = await dispatchOrderToSmmProvider({
-      service,
+    const bumpEnabled = Boolean(
+      body.bump_enabled ?? existingOrder?.bump_enabled ?? snapshot?.bump_enabled
+    );
+    const bumpType = (body.bump_type ?? existingOrder?.bump_type ?? snapshot?.bump_type) === 'views'
+      ? 'views'
+      : 'curtidas';
+    const bumpQuantity = Number(
+      body.bump_quantity ?? existingOrder?.bump_quantity ?? snapshot?.bump_quantity ?? 0
+    );
+    const bumpTargets = Array.isArray(body.bump_targets)
+      ? body.bump_targets
+      : existingOrder?.bump_targets ?? snapshot?.bump_targets;
+
+    let bumpService =
+      body.bump_service_id ??
+      existingOrder?.bump_service_id ??
+      snapshot?.bump_service_id;
+
+    if (bumpEnabled && !bumpService) {
+      const pkgId = String(existingOrder?.pacote_id ?? snapshot?.pacote_id ?? '').trim();
+      if (pkgId) {
+        try {
+          const { settings } = await dbGetSettings();
+          const matchedPkg = settings.packages?.find((p) => p.id === pkgId);
+          if (matchedPkg?.bump?.serviceId) {
+            bumpService = matchedPkg.bump.serviceId;
+          }
+        } catch {
+          // ignore settings lookup failure
+        }
+      }
+    }
+
+    const dispatch = await dispatchOrderWithBump({
+      mainService: service,
       targetLink: link,
       totalQuantity: quantity,
       selectedPosts,
+      existingMainOrderId: existingOrder?.smm_order_id,
+      bumpEnabled,
+      bumpType,
+      bumpService,
+      bumpQuantity,
+      bumpTargets,
+      existingBumpOrderId: existingOrder?.bump_smm_order_id,
+      forceResend,
       overrides: {
         apiUrl: typeof body.apiUrl === 'string' ? body.apiUrl : undefined,
         apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
@@ -83,6 +140,8 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
             service_id: String(service),
             smm_status: dispatch.smmStatus,
             smm_order_id: dispatch.smmOrderId,
+            ...(dispatch.bumpSmmOrderId ? { bump_smm_order_id: dispatch.bumpSmmOrderId } : {}),
+            ...(bumpService ? { bump_service_id: String(bumpService) } : {}),
             smm_order_status: dispatch.smmStatus === 'partial' ? 'Partial' : 'In progress',
             smm_error: dispatch.error || '',
             smm_response_log: JSON.stringify(dispatch.raw),
@@ -96,7 +155,9 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         success: true,
         order: dispatch.smmOrderId,
         smm_order_id: dispatch.smmOrderId,
+        bump_smm_order_id: dispatch.bumpSmmOrderId,
         smm_status: dispatch.smmStatus,
+        ...(dispatch.error ? { message: dispatch.error } : {}),
         pedido: updatedOrder,
         raw: dispatch.raw,
         storageDriver: getActiveStorageDriver(),

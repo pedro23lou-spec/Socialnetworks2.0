@@ -286,6 +286,74 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 </div>
               </div>
             )}
+
+            {order.bump_enabled && (
+              <div className="pt-2.5 border-t border-emerald-500/30 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-emerald-300 uppercase tracking-wider">
+                    Extra / Order Bump Adquirido
+                  </span>
+                  <span className="text-[11px] font-mono font-bold text-emerald-200 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded">
+                    +{(Number(order.bump_quantity) || 0).toLocaleString('pt-BR')}{' '}
+                    {order.bump_type === 'views' ? 'Views' : 'Curtidas'} · +R${' '}
+                    {(Number(order.bump_price) || 0).toFixed(2).replace('.', ',')}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <div className="p-2 rounded-lg bg-slate-800/60">
+                    <span className="text-[10px] text-slate-400 block">Tipo Extra:</span>
+                    <span className="font-bold text-white text-xs capitalize">
+                      {order.bump_type === 'views' ? 'Views' : 'Curtidas'}
+                    </span>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-800/60">
+                    <span className="text-[10px] text-slate-400 block">ID Serviço Extra:</span>
+                    <span className="font-bold text-emerald-300 text-xs font-mono">
+                      {order.bump_service_id ? `#${safeDisplayText(order.bump_service_id)}` : 'Não definido'}
+                    </span>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-800/60 col-span-2 sm:col-span-1">
+                    <span className="text-[10px] text-slate-400 block">Ordem SMM Extra:</span>
+                    <span className="font-bold text-cyan-300 text-xs font-mono">
+                      {order.bump_smm_order_id ? `#${safeDisplayText(order.bump_smm_order_id)}` : 'Pendente'}
+                    </span>
+                  </div>
+                </div>
+
+                {Array.isArray(order.bump_targets) && order.bump_targets.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold text-emerald-300/90 uppercase tracking-wider">
+                      Publicações do Extra ({order.bump_targets.length})
+                    </div>
+                    {order.bump_targets.map((post, idx) => {
+                      const safeHref = /^https:\/\//i.test(String(post.url || '').trim())
+                        ? String(post.url).trim()
+                        : '#';
+                      return (
+                        <div
+                          key={`bump-${safeDisplayText(post.url)}-${idx}`}
+                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-emerald-950/30 border border-emerald-500/20"
+                        >
+                          <a
+                            href={safeHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[11px] font-mono text-slate-200 hover:text-emerald-300 truncate flex items-center gap-1.5"
+                          >
+                            <ExternalLink className="w-3 h-3 shrink-0 text-emerald-400" />
+                            <span className="truncate">{safeDisplayText(post.url)}</span>
+                          </a>
+                          <span className="text-[11px] font-bold font-mono text-emerald-300 shrink-0">
+                            +{(Number(post.quantity) || 0).toLocaleString('pt-BR')}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Chaves e Identificadores Técnicos */}

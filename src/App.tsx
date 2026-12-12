@@ -47,6 +47,33 @@ function sanitizeSavedPackages(raw: unknown): PackageItem[] {
           : category === 'views'
           ? 100
           : undefined;
+      const rawBump = item.bump ?? item.bump_config;
+      let bump: PackageItem['bump'];
+      if (rawBump && typeof rawBump === 'object' && !Array.isArray(rawBump)) {
+        const bumpType = rawBump.type === 'views' ? 'views' : 'curtidas';
+        const bumpQty = Math.round(Number(rawBump.quantity));
+        const bumpPrice = Number(rawBump.price);
+        const bumpServiceRaw = rawBump.serviceId ?? rawBump.service_id;
+        const bumpServiceId =
+          bumpServiceRaw !== undefined && bumpServiceRaw !== null && String(bumpServiceRaw).trim()
+            ? String(bumpServiceRaw).trim().slice(0, 32)
+            : undefined;
+        if (
+          Number.isFinite(bumpQty) &&
+          bumpQty > 0 &&
+          Number.isFinite(bumpPrice) &&
+          bumpPrice >= 0
+        ) {
+          bump = {
+            enabled: rawBump.enabled === true,
+            type: bumpType,
+            quantity: bumpQty,
+            price: Number(bumpPrice.toFixed(2)),
+            ...(bumpServiceId ? { serviceId: bumpServiceId } : {}),
+          };
+        }
+      }
+
       return {
         id,
         category,
@@ -64,6 +91,7 @@ function sanitizeSavedPackages(raw: unknown): PackageItem[] {
             ? String(item.serviceId).trim()
             : '101',
         ...(minPerPost !== undefined ? { minPerPost } : {}),
+        ...(bump ? { bump } : {}),
         features: Array.isArray(item.features)
           ? item.features.filter((f: unknown): f is string => typeof f === 'string' && f.trim().length > 0)
           : [],

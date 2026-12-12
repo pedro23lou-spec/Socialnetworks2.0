@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { PackageItem, PackageCategory } from '../../types';
+import { BumpType, PackageItem, PackageCategory } from '../../types';
 import {
   Package,
   PlusCircle,
@@ -93,6 +93,11 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
   const [deliveryTime, setDeliveryTime] = useState('5 a 15 minutos');
   const [serviceId, setServiceId] = useState<string>('101');
   const [minPerPost, setMinPerPost] = useState<number>(50);
+  const [bumpEnabled, setBumpEnabled] = useState<boolean>(false);
+  const [bumpType, setBumpType] = useState<BumpType>('curtidas');
+  const [bumpQuantity, setBumpQuantity] = useState<number>(500);
+  const [bumpPrice, setBumpPrice] = useState<string>('2.00');
+  const [bumpServiceId, setBumpServiceId] = useState<string>('201');
   const [featuresText, setFeaturesText] = useState(
     'Perfis Reais & Brasileiros\nInício Automático em Minutos\nSem necessidade de senha\nGarantia de reposição 30 dias'
   );
@@ -124,6 +129,11 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
     setDeliveryTime('5 a 15 minutos');
     setServiceId('101');
     setMinPerPost(50);
+    setBumpEnabled(false);
+    setBumpType('curtidas');
+    setBumpQuantity(500);
+    setBumpPrice('2.00');
+    setBumpServiceId('201');
     setFeaturesText(
       'Perfis Reais & Brasileiros\nInício Automático em Minutos\nSem necessidade de senha\nGarantia de reposição 30 dias'
     );
@@ -144,6 +154,21 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
         ? Number(pkg.minPerPost)
         : getDefaultMinPerPost(pkg.category)
     );
+    if (pkg.bump) {
+      setBumpEnabled(pkg.bump.enabled === true);
+      setBumpType(pkg.bump.type === 'views' ? 'views' : 'curtidas');
+      setBumpQuantity(Number(pkg.bump.quantity) || 500);
+      setBumpPrice(
+        Number.isFinite(Number(pkg.bump.price)) ? Number(pkg.bump.price).toFixed(2) : '2.00'
+      );
+      setBumpServiceId(pkg.bump.serviceId ? String(pkg.bump.serviceId) : '');
+    } else {
+      setBumpEnabled(false);
+      setBumpType('curtidas');
+      setBumpQuantity(500);
+      setBumpPrice('2.00');
+      setBumpServiceId('201');
+    }
     setFeaturesText([...(Array.isArray(pkg.features) ? pkg.features : [])].join('\n'));
     setIsFormOpen(true);
 
@@ -174,6 +199,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       deliveryTime: pkg.deliveryTime ? String(pkg.deliveryTime) : '5 a 15 minutos',
       serviceId: pkg.serviceId ? String(pkg.serviceId) : undefined,
       ...(resolvedMin !== undefined ? { minPerPost: resolvedMin } : {}),
+      ...(pkg.bump ? { bump: { ...pkg.bump } } : {}),
       active: pkg.active !== false,
       features: Array.isArray(pkg.features) ? [...pkg.features] : [],
       createdAt: Date.now(),
@@ -216,6 +242,40 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
         ? Math.max(1, Math.round(Number(minPerPost) || getDefaultMinPerPost(category)))
         : undefined;
 
+    const numBumpPrice = parseFloat(bumpPrice.replace(',', '.'));
+    const cleanBumpQty = Math.round(Number(bumpQuantity));
+    const cleanBumpServiceId = bumpServiceId.trim();
+
+    if (bumpEnabled) {
+      if (!Number.isFinite(cleanBumpQty) || cleanBumpQty <= 0) {
+        showToast('Informe uma quantidade válida para o Extra do pacote.', 'error');
+        return;
+      }
+      if (isNaN(numBumpPrice) || numBumpPrice <= 0) {
+        showToast('Informe um valor adicional válido (maior que R$ 0,00) para o Extra.', 'error');
+        return;
+      }
+      if (!cleanBumpServiceId) {
+        showToast('Informe o ID do serviço SMM para o Extra do pacote.', 'error');
+        return;
+      }
+    }
+
+    const bumpPayload =
+      bumpEnabled ||
+      (Number.isFinite(cleanBumpQty) &&
+        cleanBumpQty > 0 &&
+        !isNaN(numBumpPrice) &&
+        numBumpPrice >= 0)
+        ? {
+            enabled: bumpEnabled,
+            type: bumpType,
+            quantity: Math.max(1, cleanBumpQty || 500),
+            price: !isNaN(numBumpPrice) && numBumpPrice >= 0 ? Number(numBumpPrice.toFixed(2)) : 2,
+            ...(cleanBumpServiceId ? { serviceId: cleanBumpServiceId } : {}),
+          }
+        : undefined;
+
     const targetPkg: PackageItem = {
       id: editingId || generateUniquePackageId(category, packages),
       name: name.trim(),
@@ -227,6 +287,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       deliveryTime: deliveryTime.trim() || '5 a 15 minutos',
       serviceId: serviceId.trim() || undefined,
       ...(resolvedMinPerPost !== undefined ? { minPerPost: resolvedMinPerPost } : {}),
+      ...(bumpPayload ? { bump: bumpPayload } : {}),
       active: existingPkg ? existingPkg.active !== false : true,
       features: parsedFeatures.length > 0 ? parsedFeatures : ['Entrega Rápida', 'Qualidade Garantida'],
       createdAt: existingPkg?.createdAt || Date.now(),
@@ -533,7 +594,124 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
               </div>
             </div>
 
-            {/* Row 4: Benefícios / Features */}
+            {/* Row 4: Extra / Order Bump do Pacote */}
+            <div className="p-4 rounded-xl bg-slate-900/75 border border-emerald-500/25 space-y-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-emerald-400" />
+                    <span className="text-xs font-bold text-white uppercase tracking-wider">
+                      Extra do Pacote (Order Bump no Checkout)
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Ofereça Curtidas ou Views extras com seleção direta de publicações no checkout.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-300">
+                    {bumpEnabled ? 'Ativo' : 'Inativo'}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={bumpEnabled}
+                    onClick={() => setBumpEnabled(!bumpEnabled)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      bumpEnabled ? 'bg-emerald-500' : 'bg-slate-700'
+                    }`}
+                    aria-label="Ativar ou desativar extra do pacote"
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        bumpEnabled ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {bumpEnabled && (
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-800/80">
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                      Tipo do Extra
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(['curtidas', 'views'] as BumpType[]).map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => {
+                            setBumpType(t);
+                            if (t === 'views' && (bumpServiceId === '201' || !bumpServiceId)) {
+                              setBumpServiceId('301');
+                            } else if (t === 'curtidas' && (bumpServiceId === '301' || !bumpServiceId)) {
+                              setBumpServiceId('201');
+                            }
+                          }}
+                          className={`py-2 px-2.5 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                            bumpType === t
+                              ? 'bg-emerald-600 text-white border border-emerald-400/50'
+                              : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-700'
+                          }`}
+                        >
+                          {t === 'curtidas' ? (
+                            <Heart className="w-3 h-3" />
+                          ) : (
+                            <Eye className="w-3 h-3" />
+                          )}
+                          <span>{t}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                      Quantidade Extra
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={bumpQuantity}
+                      onChange={(e) => setBumpQuantity(parseInt(e.target.value, 10) || 0)}
+                      placeholder="500"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                      Valor Adicional (R$)
+                    </label>
+                    <input
+                      type="text"
+                      value={bumpPrice}
+                      onChange={(e) => setBumpPrice(e.target.value)}
+                      placeholder="2.00"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700/80 text-emerald-300 text-xs sm:text-sm font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold text-purple-300 uppercase tracking-wider">
+                      ID SMM do Extra
+                    </label>
+                    <input
+                      type="text"
+                      value={bumpServiceId}
+                      onChange={(e) => setBumpServiceId(e.target.value)}
+                      placeholder={bumpType === 'views' ? '301' : '201'}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-purple-500/40 text-purple-200 text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-400"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Row 5: Benefícios / Features */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider">
                 Lista de Benefícios (1 por linha)
@@ -737,6 +915,17 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
                         <span>·</span>
                         <span className="text-[11px] font-mono text-cyan-300 bg-cyan-950/40 px-2 py-0.5 rounded border border-cyan-800/40">
                           Mín/post: {pkg.minPerPost ?? getDefaultMinPerPost(pkg.category)}
+                        </span>
+                      </>
+                    )}
+                    {pkg.bump?.enabled && (
+                      <>
+                        <span>·</span>
+                        <span className="text-[11px] font-mono text-emerald-300 bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-700/40">
+                          Extra: +{Number(pkg.bump.quantity).toLocaleString('pt-BR')}{' '}
+                          {pkg.bump.type === 'views' ? 'Views' : 'Curtidas'} (+R${' '}
+                          {Number(pkg.bump.price).toFixed(2).replace('.', ',')})
+                          {pkg.bump.serviceId ? ` · SMM #${safeDisplayText(pkg.bump.serviceId)}` : ''}
                         </span>
                       </>
                     )}

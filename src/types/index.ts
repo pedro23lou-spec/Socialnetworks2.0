@@ -1,4 +1,13 @@
 export type PackageCategory = 'seguidores' | 'curtidas' | 'views';
+export type BumpType = 'curtidas' | 'views';
+
+export interface PackageBumpConfig {
+  enabled: boolean;
+  type: BumpType;
+  quantity: number;
+  price: number;
+  serviceId?: string;
+}
 
 export interface PackageItem {
   id: string;
@@ -13,6 +22,7 @@ export interface PackageItem {
   features: string[];
   serviceId?: string | number; // ID numérico do serviço no fornecedor SMM (ex: 1042)
   minPerPost?: number; // Mínimo por publicação para Curtidas (padrão 50) e Views (padrão 100)
+  bump?: PackageBumpConfig; // Oferta extra opcional (Order Bump) de Curtidas ou Views
   createdAt: number;
 }
 
@@ -106,6 +116,13 @@ export interface Pedido {
   service_id?: string | number; // ID numérico do serviço no provedor SMM
   selected_posts?: SelectedPostSplit[]; // Posts selecionados com divisão de quantidade (Curtidas/Views)
   initial_followers?: number; // Contagem inicial de seguidores no momento da compra
+  bump_enabled?: boolean; // Order bump contratado
+  bump_type?: BumpType; // 'curtidas' | 'views'
+  bump_quantity?: number;
+  bump_price?: number;
+  bump_service_id?: string;
+  bump_targets?: SelectedPostSplit[]; // Publicações selecionadas para o extra
+  bump_smm_order_id?: string; // Ordem SMM gerada para o extra
   data_hora: string;
 }
 

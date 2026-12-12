@@ -75,8 +75,28 @@ export interface OrderRecord {
     is_video?: boolean;
   }>;
   initial_followers?: number;
+  bump_enabled?: boolean;
+  bump_type?: 'curtidas' | 'views';
+  bump_quantity?: number;
+  bump_price?: number;
+  bump_service_id?: string;
+  bump_targets?: Array<{
+    url: string;
+    quantity: number;
+    thumbnail?: string;
+    is_video?: boolean;
+  }>;
+  bump_smm_order_id?: string;
   data_hora: string;
   updated_at?: string;
+}
+
+export interface PersistedPackageBump {
+  enabled: boolean;
+  type: 'curtidas' | 'views';
+  quantity: number;
+  price: number;
+  serviceId?: string;
 }
 
 export interface PersistedPackageItem {
@@ -91,6 +111,7 @@ export interface PersistedPackageItem {
   features: string[];
   serviceId?: string;
   minPerPost?: number;
+  bump?: PersistedPackageBump;
   active: boolean;
   createdAt: number;
 }
@@ -244,31 +265,65 @@ export function normalizeOrderRecord(input: any): OrderRecord {
       ? String(serviceIdRaw).trim().slice(0, 32)
       : undefined;
 
-  const rawSelectedPosts = input?.selected_posts;
-  const selectedPosts = Array.isArray(rawSelectedPosts)
-    ? rawSelectedPosts
-        .filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object'))
-        .map((item) => {
-          const url = typeof item.url === 'string' ? item.url.trim().slice(0, 500) : '';
-          const qty = Math.round(Number(item.quantity));
-          if (!url || !Number.isFinite(qty) || qty <= 0) return null;
-          return {
-            url,
-            quantity: qty,
-            ...(typeof item.thumbnail === 'string' && item.thumbnail.trim()
-              ? { thumbnail: item.thumbnail.trim().slice(0, 1000) }
-              : {}),
-            ...(item.is_video !== undefined ? { is_video: Boolean(item.is_video) } : {}),
-          };
-        })
-        .filter(
-          (
-            item
-          ): item is { url: string; quantity: number; thumbnail?: string; is_video?: boolean } =>
-            item !== null
-        )
-        .slice(0, 50)
-    : undefined;
+  const sanitizePostSplitArray = (rawArr: unknown) =>
+    Array.isArray(rawArr)
+      ? rawArr
+          .filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object'))
+          .map((item) => {
+            const url = typeof item.url === 'string' ? item.url.trim().slice(0, 500) : '';
+            const qty = Math.round(Number(item.quantity));
+            if (!url || !Number.isFinite(qty) || qty <= 0) return null;
+            return {
+              url,
+              quantity: qty,
+              ...(typeof item.thumbnail === 'string' && item.thumbnail.trim()
+                ? { thumbnail: item.thumbnail.trim().slice(0, 1000) }
+                : {}),
+              ...(item.is_video !== undefined ? { is_video: Boolean(item.is_video) } : {}),
+            };
+          })
+          .filter(
+            (
+              item
+            ): item is { url: string; quantity: number; thumbnail?: string; is_video?: boolean } =>
+              item !== null
+          )
+          .slice(0, 50)
+      : undefined;
+
+  const selectedPosts = sanitizePostSplitArray(input?.selected_posts);
+  const bumpTargets = sanitizePostSplitArray(input?.bump_targets);
+  const bumpEnabled = input?.bump_enabled === true;
+  const bumpType: 'curtidas' | 'views' | undefined =
+    input?.bump_type === 'views'
+      ? 'views'
+      : input?.bump_type === 'curtidas'
+      ? 'curtidas'
+      : bumpEnabled
+      ? 'curtidas'
+      : undefined;
+  const parsedBumpQty = Math.round(Number(input?.bump_quantity));
+  const bumpQuantity =
+    Number.isFinite(parsedBumpQty) && parsedBumpQty > 0 && parsedBumpQty <= 10_000_000
+      ? parsedBumpQty
+      : undefined;
+  const parsedBumpPrice = Number(input?.bump_price);
+  const bumpPrice =
+    Number.isFinite(parsedBumpPrice) && parsedBumpPrice >= 0 && parsedBumpPrice <= 100_000
+      ? Number(parsedBumpPrice.toFixed(2))
+      : undefined;
+  const bumpServiceRaw = input?.bump_service_id;
+  const bumpServiceId =
+    bumpServiceRaw !== undefined && bumpServiceRaw !== null && String(bumpServiceRaw).trim() !== ''
+      ? String(bumpServiceRaw).trim().slice(0, 32)
+      : undefined;
+  const bumpSmmOrderRaw = input?.bump_smm_order_id;
+  const bumpSmmOrderId =
+    bumpSmmOrderRaw !== undefined &&
+    bumpSmmOrderRaw !== null &&
+    String(bumpSmmOrderRaw).trim() !== ''
+      ? String(bumpSmmOrderRaw).trim().slice(0, 500)
+      : undefined;
 
   const rawInitialFollowers = input?.initial_followers;
   const parsedInitialFollowers =
@@ -318,6 +373,13 @@ export function normalizeOrderRecord(input: any): OrderRecord {
     checkout_url: input?.checkout_url ? String(input.checkout_url).slice(0, 2048) : undefined,
     ...(selectedPosts && selectedPosts.length > 0 ? { selected_posts: selectedPosts } : {}),
     ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
+    ...(bumpEnabled ? { bump_enabled: true } : {}),
+    ...(bumpType ? { bump_type: bumpType } : {}),
+    ...(bumpQuantity !== undefined ? { bump_quantity: bumpQuantity } : {}),
+    ...(bumpPrice !== undefined ? { bump_price: bumpPrice } : {}),
+    ...(bumpServiceId ? { bump_service_id: bumpServiceId } : {}),
+    ...(bumpTargets && bumpTargets.length > 0 ? { bump_targets: bumpTargets } : {}),
+    ...(bumpSmmOrderId ? { bump_smm_order_id: bumpSmmOrderId } : {}),
     data_hora: String(input?.data_hora || new Date().toLocaleString('pt-BR')).slice(0, 64),
     updated_at: String(input?.updated_at || new Date().toISOString()),
   };
@@ -607,6 +669,7 @@ function mapDbPackageRow(row: any): PersistedPackageItem | null {
   const orig = row.original_price ?? row.originalPrice;
   const minPerPost = row.min_per_post ?? row.minPerPost;
   const created = row.created_at ?? row.createdAt;
+  const rawBump = row.bump_config ?? row.bump;
   const sanitized = sanitizePackagesList([
     {
       id: row.id,
@@ -626,6 +689,7 @@ function mapDbPackageRow(row: any): PersistedPackageItem | null {
       ...(minPerPost !== undefined && minPerPost !== null
         ? { minPerPost: Number(minPerPost) }
         : {}),
+      ...(rawBump && typeof rawBump === 'object' ? { bump: rawBump } : {}),
       active: row.active !== false,
       createdAt: created !== undefined && created !== null ? Number(created) : Date.now(),
     },
@@ -826,6 +890,13 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
           checkout_url TEXT,
           selected_posts JSONB DEFAULT NULL,
           initial_followers INTEGER DEFAULT NULL,
+          bump_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+          bump_type VARCHAR(32),
+          bump_quantity INTEGER,
+          bump_price NUMERIC(10, 2),
+          bump_service_id VARCHAR(32),
+          bump_targets JSONB DEFAULT NULL,
+          bump_smm_order_id TEXT,
           data_hora VARCHAR(64) NOT NULL,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -838,6 +909,34 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
       await pool.query(`
         ALTER TABLE orders
         ADD COLUMN IF NOT EXISTS initial_followers INTEGER DEFAULT NULL;
+      `);
+      await pool.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS bump_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+      `);
+      await pool.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS bump_type VARCHAR(32);
+      `);
+      await pool.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS bump_quantity INTEGER;
+      `);
+      await pool.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS bump_price NUMERIC(10, 2);
+      `);
+      await pool.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS bump_service_id VARCHAR(32);
+      `);
+      await pool.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS bump_targets JSONB DEFAULT NULL;
+      `);
+      await pool.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS bump_smm_order_id TEXT;
       `);
       await pool.query(`
         ALTER TABLE orders
@@ -892,11 +991,16 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
           features JSONB NOT NULL DEFAULT '[]'::jsonb,
           service_id VARCHAR(32),
           min_per_post INTEGER,
+          bump_config JSONB DEFAULT NULL,
           active BOOLEAN NOT NULL DEFAULT TRUE,
           created_at BIGINT NOT NULL DEFAULT 0,
           sort_order INTEGER NOT NULL DEFAULT 0,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+      `);
+      await pool.query(`
+        ALTER TABLE packages
+        ADD COLUMN IF NOT EXISTS bump_config JSONB DEFAULT NULL;
       `);
       await seedPackagesIfEmpty(pool);
       await pool.query(`
@@ -1148,14 +1252,16 @@ export async function dbUpsertOrder(
            payment_status, smm_status, smm_order_id, smm_order_status,
            smm_start_count, smm_remains, smm_last_checked, smm_error, smm_response_log,
            pix_end_to_end_id, checkout_id, transaction_id, checkout_url, selected_posts,
-           initial_followers, data_hora, updated_at
+           initial_followers, bump_enabled, bump_type, bump_quantity, bump_price,
+           bump_service_id, bump_targets, bump_smm_order_id, data_hora, updated_at
          ) VALUES (
            $1, $2, $3, $4,
            $5, $6, $7, $8, $9, $10,
            $11, $12, $13, $14,
            $15, $16, $17, $18, $19,
            $20, $21, $22, $23, $24::jsonb,
-           $25, $26, NOW()
+           $25, $26, $27, $28, $29,
+           $30, $31::jsonb, $32, $33, NOW()
          )
          ON CONFLICT (id) DO UPDATE SET
            chave_pedido = EXCLUDED.chave_pedido,
@@ -1185,6 +1291,13 @@ export async function dbUpsertOrder(
            checkout_url = COALESCE(EXCLUDED.checkout_url, orders.checkout_url),
            selected_posts = COALESCE(EXCLUDED.selected_posts, orders.selected_posts),
            initial_followers = COALESCE(EXCLUDED.initial_followers, orders.initial_followers),
+           bump_enabled = COALESCE(EXCLUDED.bump_enabled, orders.bump_enabled),
+           bump_type = COALESCE(EXCLUDED.bump_type, orders.bump_type),
+           bump_quantity = COALESCE(EXCLUDED.bump_quantity, orders.bump_quantity),
+           bump_price = COALESCE(EXCLUDED.bump_price, orders.bump_price),
+           bump_service_id = COALESCE(EXCLUDED.bump_service_id, orders.bump_service_id),
+           bump_targets = COALESCE(EXCLUDED.bump_targets, orders.bump_targets),
+           bump_smm_order_id = COALESCE(EXCLUDED.bump_smm_order_id, orders.bump_smm_order_id),
            updated_at = NOW()`,
         [
           merged.id,
@@ -1212,6 +1325,13 @@ export async function dbUpsertOrder(
           merged.checkout_url ?? null,
           merged.selected_posts ? JSON.stringify(merged.selected_posts) : null,
           merged.initial_followers ?? null,
+          merged.bump_enabled === true,
+          merged.bump_type ?? null,
+          merged.bump_quantity ?? null,
+          merged.bump_price ?? null,
+          merged.bump_service_id ?? null,
+          merged.bump_targets ? JSON.stringify(merged.bump_targets) : null,
+          merged.bump_smm_order_id ?? null,
           merged.data_hora,
         ]
       );
@@ -1245,16 +1365,38 @@ export async function dbUpsertOrder(
         ...(merged.initial_followers !== undefined
           ? { initial_followers: merged.initial_followers }
           : {}),
+        ...(merged.bump_enabled
+          ? {
+              bump_enabled: true,
+              bump_type: merged.bump_type ?? null,
+              bump_quantity: merged.bump_quantity ?? null,
+              bump_price: merged.bump_price ?? null,
+              bump_service_id: merged.bump_service_id ?? null,
+              bump_targets: merged.bump_targets ?? null,
+              bump_smm_order_id: merged.bump_smm_order_id ?? null,
+            }
+          : {}),
       };
       const { error } = await sb.from('pedidos').upsert([sbPayload]);
       if (!error) {
         return { order: merged, driver: 'supabase', dbConnected: true };
       }
       const sbErrLower = formatServerError(error, '').toLowerCase();
-      if (sbErrLower.includes('selected_posts') || sbErrLower.includes('initial_followers')) {
+      if (
+        sbErrLower.includes('selected_posts') ||
+        sbErrLower.includes('initial_followers') ||
+        sbErrLower.includes('bump_')
+      ) {
         const {
           selected_posts: _omitPosts,
           initial_followers: _omitFollowers,
+          bump_enabled: _omitBE,
+          bump_type: _omitBT,
+          bump_quantity: _omitBQ,
+          bump_price: _omitBP,
+          bump_service_id: _omitBS,
+          bump_targets: _omitBTgt,
+          bump_smm_order_id: _omitBSmm,
           ...legacySbPayload
         } = sbPayload;
         const retry = await sb.from('pedidos').upsert([legacySbPayload]);
@@ -1408,6 +1550,35 @@ export function sanitizePackagesList(raw: unknown): PersistedPackageItem[] | und
         ? 100
         : undefined;
 
+    const rawBump = (item as any).bump ?? (item as any).bump_config;
+    let bump: PersistedPackageBump | undefined;
+    if (rawBump && typeof rawBump === 'object' && !Array.isArray(rawBump)) {
+      const bumpType: 'curtidas' | 'views' = rawBump.type === 'views' ? 'views' : 'curtidas';
+      const bumpQty = Math.round(Number(rawBump.quantity));
+      const bumpPriceNum = Number(rawBump.price);
+      const bumpServiceRaw = rawBump.serviceId ?? rawBump.service_id;
+      const bumpServiceId =
+        bumpServiceRaw !== undefined && bumpServiceRaw !== null && String(bumpServiceRaw).trim()
+          ? String(bumpServiceRaw).trim().slice(0, 32)
+          : undefined;
+      if (
+        Number.isFinite(bumpQty) &&
+        bumpQty > 0 &&
+        bumpQty <= 10_000_000 &&
+        Number.isFinite(bumpPriceNum) &&
+        bumpPriceNum >= 0 &&
+        bumpPriceNum <= 100_000
+      ) {
+        bump = {
+          enabled: rawBump.enabled === true,
+          type: bumpType,
+          quantity: bumpQty,
+          price: Number(bumpPriceNum.toFixed(2)),
+          ...(bumpServiceId ? { serviceId: bumpServiceId } : {}),
+        };
+      }
+    }
+
     cleaned.push({
       id: rawId,
       category,
@@ -1420,6 +1591,7 @@ export function sanitizePackagesList(raw: unknown): PersistedPackageItem[] | und
       features,
       ...(serviceId ? { serviceId } : {}),
       ...(minPerPost !== undefined ? { minPerPost } : {}),
+      ...(bump ? { bump } : {}),
       active: (item as any).active !== false,
       createdAt: Number.isFinite(createdAtNum) && createdAtNum > 0 ? createdAtNum : Date.now(),
     });
@@ -1751,8 +1923,8 @@ export async function dbSaveSettings(
           await pool.query(
             `INSERT INTO packages (
                id, category, name, quantity, price, original_price, highlight_tag,
-               delivery_time, features, service_id, min_per_post, active, created_at, sort_order, updated_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, NOW())
+               delivery_time, features, service_id, min_per_post, bump_config, active, created_at, sort_order, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12::jsonb, $13, $14, $15, NOW())
              ON CONFLICT (id) DO UPDATE SET
                category = EXCLUDED.category,
                name = EXCLUDED.name,
@@ -1764,6 +1936,7 @@ export async function dbSaveSettings(
                features = EXCLUDED.features,
                service_id = EXCLUDED.service_id,
                min_per_post = EXCLUDED.min_per_post,
+               bump_config = EXCLUDED.bump_config,
                active = EXCLUDED.active,
                sort_order = EXCLUDED.sort_order,
                updated_at = NOW()`,
@@ -1779,6 +1952,7 @@ export async function dbSaveSettings(
               JSON.stringify(pkg.features || []),
               pkg.serviceId ?? null,
               pkg.minPerPost ?? null,
+              pkg.bump ? JSON.stringify(pkg.bump) : null,
               pkg.active !== false,
               pkg.createdAt,
               idx,

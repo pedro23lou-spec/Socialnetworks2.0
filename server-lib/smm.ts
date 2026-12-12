@@ -547,12 +547,184 @@ export async function dispatchOrderToSmmProvider(params: {
   };
 }
 
+function mergeSmmOrderIds(...parts: Array<string | undefined>): string | undefined {
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (!part) continue;
+    for (const token of String(part).split(',')) {
+      const cleaned = token.trim();
+      if (cleaned) seen.add(cleaned);
+    }
+  }
+  return seen.size > 0 ? Array.from(seen).join(', ') : undefined;
+}
+
+export async function dispatchOrderWithBump(params: {
+  mainService: string | number;
+  targetLink: string;
+  totalQuantity: number;
+  selectedPosts?: Array<{ url: string; quantity: number }>;
+  existingMainOrderId?: string;
+  bumpEnabled?: boolean;
+  bumpType?: 'curtidas' | 'views';
+  bumpService?: string | number;
+  bumpQuantity?: number;
+  bumpTargets?: Array<{ url: string; quantity: number }>;
+  existingBumpOrderId?: string;
+  forceResend?: boolean;
+  overrides?: SmmOverrides;
+}): Promise<{
+  success: boolean;
+  smmStatus: CanonicalSmmStatus;
+  smmOrderId?: string;
+  mainSmmOrderId?: string;
+  bumpSmmOrderId?: string;
+  error?: string;
+  raw?: any;
+  httpStatus: number;
+  dispatchedCount: number;
+}> {
+  const hasExistingMain = Boolean(
+    params.existingMainOrderId && String(params.existingMainOrderId).trim().length > 0
+  );
+  const skipMain = hasExistingMain && !params.forceResend;
+
+  const mainDispatch = skipMain
+    ? {
+        success: true,
+        smmStatus: 'sent' as CanonicalSmmStatus,
+        smmOrderId: String(params.existingMainOrderId).trim(),
+        error: undefined,
+        raw: { reusedExistingMain: true },
+        httpStatus: 200,
+        dispatchedCount: 0,
+      }
+    : await dispatchOrderToSmmProvider({
+        service: params.mainService,
+        targetLink: params.targetLink,
+        totalQuantity: params.totalQuantity,
+        selectedPosts: params.selectedPosts,
+        overrides: params.overrides,
+      });
+
+  const shouldBump = Boolean(params.bumpEnabled && Number(params.bumpQuantity || 0) > 0);
+  if (!shouldBump) {
+    return {
+      ...mainDispatch,
+      mainSmmOrderId: mainDispatch.smmOrderId,
+    };
+  }
+
+  const hasExistingBump = Boolean(
+    params.existingBumpOrderId && String(params.existingBumpOrderId).trim().length > 0
+  );
+  const skipBump = hasExistingBump && !params.forceResend;
+  const resolvedBumpService = String(params.bumpService || '').trim();
+
+  const bumpDispatch = skipBump
+    ? {
+        success: true,
+        smmStatus: 'sent' as CanonicalSmmStatus,
+        smmOrderId: String(params.existingBumpOrderId).trim(),
+        error: undefined,
+        raw: { reusedExistingBump: true },
+        httpStatus: 200,
+        dispatchedCount: 0,
+      }
+    : !resolvedBumpService
+    ? {
+        success: false,
+        smmStatus: 'failed' as CanonicalSmmStatus,
+        smmOrderId: undefined,
+        error: 'ID do serviço SMM do Extra (Order Bump) não configurado.',
+        raw: { error: 'missing_bump_service_id' },
+        httpStatus: 400,
+        dispatchedCount: 0,
+      }
+    : await dispatchOrderToSmmProvider({
+        service: resolvedBumpService,
+        targetLink: params.targetLink,
+        totalQuantity: Math.round(Number(params.bumpQuantity)),
+        selectedPosts: params.bumpTargets,
+        overrides: params.overrides,
+      });
+
+  const combinedOrderId = mergeSmmOrderIds(mainDispatch.smmOrderId, bumpDispatch.smmOrderId);
+  const totalDispatched =
+    (mainDispatch.dispatchedCount || 0) + (bumpDispatch.dispatchedCount || 0);
+  const combinedRaw = {
+    main: mainDispatch.raw,
+    bump: bumpDispatch.raw,
+  };
+
+  if (mainDispatch.success && bumpDispatch.success && combinedOrderId) {
+    const partialMsg = [mainDispatch.error, bumpDispatch.error].filter(Boolean).join(' | ');
+    const status: CanonicalSmmStatus =
+      mainDispatch.smmStatus === 'partial' || bumpDispatch.smmStatus === 'partial'
+        ? 'partial'
+        : 'sent';
+    return {
+      success: true,
+      smmStatus: status,
+      smmOrderId: combinedOrderId,
+      mainSmmOrderId: mainDispatch.smmOrderId,
+      bumpSmmOrderId: bumpDispatch.smmOrderId,
+      ...(partialMsg ? { error: partialMsg } : {}),
+      raw: combinedRaw,
+      httpStatus: 200,
+      dispatchedCount: totalDispatched,
+    };
+  }
+
+  if (mainDispatch.success && mainDispatch.smmOrderId) {
+    return {
+      success: true,
+      smmStatus: 'partial',
+      smmOrderId: combinedOrderId,
+      mainSmmOrderId: mainDispatch.smmOrderId,
+      bumpSmmOrderId: bumpDispatch.smmOrderId,
+      error: `Ordem principal enviada (#${mainDispatch.smmOrderId}), porém houve falha no envio do Extra: ${
+        bumpDispatch.error || 'erro desconhecido'
+      }`,
+      raw: combinedRaw,
+      httpStatus: 207,
+      dispatchedCount: totalDispatched,
+    };
+  }
+
+  if (bumpDispatch.success && bumpDispatch.smmOrderId) {
+    return {
+      success: true,
+      smmStatus: 'partial',
+      smmOrderId: combinedOrderId,
+      mainSmmOrderId: mainDispatch.smmOrderId,
+      bumpSmmOrderId: bumpDispatch.smmOrderId,
+      error: `Extra enviado (#${bumpDispatch.smmOrderId}), porém houve falha na ordem principal: ${
+        mainDispatch.error || 'erro desconhecido'
+      }`,
+      raw: combinedRaw,
+      httpStatus: 207,
+      dispatchedCount: totalDispatched,
+    };
+  }
+
+  return {
+    success: false,
+    smmStatus: 'failed',
+    smmOrderId: combinedOrderId,
+    error: mainDispatch.error || bumpDispatch.error || 'Erro ao enviar ordens para a API SMM.',
+    raw: combinedRaw,
+    httpStatus: mainDispatch.httpStatus || bumpDispatch.httpStatus || 400,
+    dispatchedCount: 0,
+  };
+}
+
 /**
  * Canonical payment-approval + idempotent Up Mídias dispatch flow.
  * 1. Persists `payment_status = "approved"` FIRST (never reverted on SMM error).
- * 2. Prevents duplicate dispatch if `smm_order_id` already exists on the order.
- * 3. Sends order to Up Mídias and persists either `smm_status = "sent"` + `smm_order_id`
- *    or `smm_status = "failed"` + `smm_error`.
+ * 2. Prevents duplicate dispatch if main (and bump, when enabled) `smm_order_id` already exist.
+ * 3. Sends main + optional bump orders to Up Mídias and persists `smm_status`, `smm_order_id`,
+ *    and `bump_smm_order_id`.
  */
 export async function approveOrderAndDispatch(params: {
   orderId: string;
@@ -615,8 +787,13 @@ export async function approveOrderAndDispatch(params: {
   current = approvedSave.order || current;
   driver = approvedSave.driver;
 
-  // STEP 2: Strict duplicate prevention — if smm_order_id already exists, DO NOT re-send
-  if (current.smm_order_id && String(current.smm_order_id).trim().length > 0) {
+  const hasMainOrder = Boolean(current.smm_order_id && String(current.smm_order_id).trim().length > 0);
+  const needsBumpDispatch = Boolean(
+    current.bump_enabled && !(current.bump_smm_order_id && String(current.bump_smm_order_id).trim().length > 0)
+  );
+
+  // STEP 2: Strict duplicate prevention — if main (and bump when enabled) already exist, DO NOT re-send
+  if (hasMainOrder && !needsBumpDispatch) {
     return {
       found: true,
       order: current,
@@ -639,13 +816,34 @@ export async function approveOrderAndDispatch(params: {
     };
   }
 
-  // STEP 3: Dispatch to SMM Provider (per-post if selected_posts exist, or single @target otherwise)
+  // Fallback lookup for bump_service_id from configured package if order snapshot didn't include it
+  let resolvedBumpServiceId = current.bump_service_id || params.orderSnapshot?.bump_service_id;
+  if (current.bump_enabled && !resolvedBumpServiceId) {
+    try {
+      const { settings } = await dbGetSettings();
+      const matchedPkg = settings.packages?.find((p) => p.id === current!.pacote_id);
+      if (matchedPkg?.bump?.serviceId) {
+        resolvedBumpServiceId = matchedPkg.bump.serviceId;
+      }
+    } catch {
+      // ignore fallback error
+    }
+  }
+
+  // STEP 3: Dispatch main + optional Order Bump to SMM Provider
   // NEVER rollback payment_status on failure
-  const dispatch = await dispatchOrderToSmmProvider({
-    service: resolvedServiceId,
+  const dispatch = await dispatchOrderWithBump({
+    mainService: resolvedServiceId,
     targetLink: current.cliente_instagram,
     totalQuantity: current.quantidade,
     selectedPosts: current.selected_posts,
+    existingMainOrderId: current.smm_order_id,
+    bumpEnabled: current.bump_enabled,
+    bumpType: current.bump_type,
+    bumpService: resolvedBumpServiceId,
+    bumpQuantity: current.bump_quantity,
+    bumpTargets: current.bump_targets,
+    existingBumpOrderId: current.bump_smm_order_id,
     overrides: params.smmOverrides,
   });
 
@@ -654,6 +852,7 @@ export async function approveOrderAndDispatch(params: {
       payment_status: 'approved',
       smm_status: dispatch.smmStatus,
       smm_order_id: dispatch.smmOrderId,
+      ...(dispatch.bumpSmmOrderId ? { bump_smm_order_id: dispatch.bumpSmmOrderId } : {}),
       smm_order_status: dispatch.smmStatus === 'partial' ? 'Partial' : 'In progress',
       smm_error: dispatch.error || '',
       smm_response_log: JSON.stringify(dispatch.raw),

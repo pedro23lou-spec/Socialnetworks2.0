@@ -407,6 +407,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     showToast(`Enviando pedido #${pedido.id} para Up Mídias (Serviço #${pkgServiceId})...`, 'info');
 
     try {
+      const resolvedBumpSvc = pedido.bump_service_id || targetPkg?.bump?.serviceId;
       const res = await sendOrderToSmm({
         apiUrl: smmConfig.apiUrl?.trim() || undefined,
         apiKey: smmConfig.apiKey?.trim() || undefined,
@@ -414,7 +415,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         link: formattedTarget.link,
         quantity: pedido.quantidade,
         localOrderId: pedido.id,
-        orderSnapshot: { ...pedido, service_id: pkgServiceId },
+        orderSnapshot: {
+          ...pedido,
+          service_id: pkgServiceId,
+          ...(resolvedBumpSvc ? { bump_service_id: resolvedBumpSvc } : {}),
+        },
       });
 
       if (res.requiresReauth) {
@@ -431,8 +436,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           );
         } else {
           showToast(
-            `Pedido #${pedido.id} enviado para Up Mídias! Ordem #${res.orderId}`,
-            'success'
+            res.message ||
+              `Pedido #${pedido.id} enviado para Up Mídias! Ordem #${res.orderId}`,
+            res.message ? 'info' : 'success'
           );
         }
 
