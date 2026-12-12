@@ -330,23 +330,68 @@ const globalForDb = globalThis as unknown as {
   __snSupabaseClient?: SupabaseClient;
 };
 
-function getPgPool(): Pool | null {
+function sanitizePostgresConnectionString(rawConnStr: string): {
+  connectionString: string;
+  isLocalOrDisabled: boolean;
+} {
+  const lower = rawConnStr.toLowerCase();
+  const isLocalOrDisabled =
+    lower.includes('localhost') ||
+    lower.includes('127.0.0.1') ||
+    lower.includes('sslmode=disable');
+
+  const sslParamsToStrip = [
+    'sslmode',
+    'ssl',
+    'uselibpqcompat',
+    'sslcert',
+    'sslkey',
+    'sslrootcert',
+  ];
+
+  try {
+    const parsed = new URL(rawConnStr);
+    for (const key of sslParamsToStrip) {
+      parsed.searchParams.delete(key);
+    }
+    return {
+      connectionString: parsed.toString(),
+      isLocalOrDisabled,
+    };
+  } catch {
+    const [base, query = ''] = rawConnStr.split('?');
+    if (!query) {
+      return { connectionString: rawConnStr, isLocalOrDisabled };
+    }
+    const kept = query.split('&').filter((pair) => {
+      const paramKey = pair.split('=')[0].trim().toLowerCase();
+      return Boolean(paramKey) && !sslParamsToStrip.includes(paramKey);
+    });
+    return {
+      connectionString: kept.length > 0 ? `${base}?${kept.join('&')}` : base,
+      isLocalOrDisabled,
+    };
+  }
+}
+
+export function getPgPool(): Pool | null {
   const connStr = getPostgresConnectionString();
   if (!connStr) return null;
   if (!globalForDb.__snPgPool) {
     try {
-      const isLocalHost =
-        connStr.includes('localhost') ||
-        connStr.includes('127.0.0.1') ||
-        connStr.includes('sslmode=disable');
-      globalForDb.__snPgPool = new Pool({
-        connectionString: connStr,
+      const { connectionString, isLocalOrDisabled } = sanitizePostgresConnectionString(connStr);
+      const pool = new Pool({
+        connectionString,
         max: 5,
         idleTimeoutMillis: 15_000,
         connectionTimeoutMillis: 4_500,
         query_timeout: 5_000,
-        ssl: isLocalHost ? false : { rejectUnauthorized: false },
+        ssl: isLocalOrDisabled ? false : { rejectUnauthorized: false },
       });
+      pool.on('error', (err) => {
+        console.warn('[Storage] PG pool idle client error:', formatServerError(err));
+      });
+      globalForDb.__snPgPool = pool;
     } catch (err) {
       console.warn('[Storage] Invalid Postgres config, falling back:', formatServerError(err));
       return null;
