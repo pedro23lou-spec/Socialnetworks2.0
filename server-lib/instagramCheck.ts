@@ -1,5 +1,5 @@
-import { isRequestAuthenticatedAdmin } from '../server-lib/auth.js';
-import { dbGetSettings } from '../server-lib/db.js';
+import { isRequestAuthenticatedAdmin } from './auth.js';
+import { dbGetSettings } from './db.js';
 import {
   DEFAULT_RAPIDAPI_HOST,
   formatServerError,
@@ -10,7 +10,7 @@ import {
   sendJson,
   ServerlessReq,
   ServerlessRes,
-} from '../server-lib/http.js';
+} from './http.js';
 
 export interface InstagramPostItem {
   id: string;
@@ -56,7 +56,7 @@ function isAllowedInstagramMediaUrl(rawUrl: string): URL | null {
 function toMediaProxyPath(rawUrl: string): string | undefined {
   const valid = isAllowedInstagramMediaUrl(rawUrl);
   if (!valid) return undefined;
-  return `/api/instagram-check?media=${encodeURIComponent(valid.toString())}`;
+  return `/api/settings?action=instagram-check&media=${encodeURIComponent(valid.toString())}`;
 }
 
 export function extractInstagramUsername(rawInput: unknown): {
@@ -300,7 +300,7 @@ async function handleMediaProxy(rawMediaUrl: string, res: ServerlessRes) {
   }
 }
 
-export default async function handler(req: ServerlessReq, res: ServerlessRes) {
+export async function handleInstagramCheck(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {
     return sendJson(res, 200, { ok: true });
   }

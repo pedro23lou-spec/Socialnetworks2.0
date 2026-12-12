@@ -506,7 +506,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setFailedThumbMap({});
 
     try {
-      const res = await fetch('/api/instagram-check.js', {
+      const res = await fetch('/api/settings?action=instagram-check', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -1,5 +1,6 @@
 import { isRequestAuthenticatedAdmin } from '../server-lib/auth.js';
 import { dbGetSettings, dbSaveSettings, sanitizePackagesList } from '../server-lib/db.js';
+import { handleInstagramCheck } from '../server-lib/instagramCheck.js';
 import {
   formatServerError,
   getQueryParam,
@@ -17,6 +18,11 @@ import {
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   if (req.method === 'OPTIONS') {
     return sendJson(res, 200, { ok: true });
+  }
+
+  const action = getQueryParam(req, 'action').toLowerCase();
+  if (action === 'instagram-check') {
+    return handleInstagramCheck(req, res);
   }
 
   // GET /api/settings?scope=public returns ONLY non-secret storefront config (WhatsApp + InfinitePay handle)

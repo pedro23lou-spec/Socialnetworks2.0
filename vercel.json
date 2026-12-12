@@ -51,7 +51,11 @@
     },
     {
       "source": "/api/instagram-check.js",
-      "destination": "/api/instagram-check"
+      "destination": "/api/settings?action=instagram-check"
+    },
+    {
+      "source": "/api/instagram-check",
+      "destination": "/api/settings?action=instagram-check"
     },
     {
       "source": "/((?!api/|assets/|favicon\\.ico|robots\\.txt|sitemap\\.xml).*)",
