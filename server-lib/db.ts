@@ -451,8 +451,13 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
           infinitepay_config JSONB NOT NULL DEFAULT '{}'::jsonb,
           whatsapp_number VARCHAR(24) NOT NULL DEFAULT '5541991945636',
           whatsapp_message TEXT NOT NULL DEFAULT 'Olá! Vim pelo site Social Networks e preciso de suporte.',
+          admin_config JSONB NOT NULL DEFAULT '{}'::jsonb,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+      `);
+      await pool.query(`
+        ALTER TABLE app_settings
+        ADD COLUMN IF NOT EXISTS admin_config JSONB NOT NULL DEFAULT '{}'::jsonb;
       `);
       await pool.query(`
         CREATE TABLE IF NOT EXISTS admin_credentials (
@@ -1156,6 +1161,47 @@ export async function dbSaveSettings(
 // ADMIN CREDENTIALS CRUD
 // ==========================================
 
+function parseStoredAdminRow(raw: any): StoredAdminCredRow | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const username = String(raw.username || '').trim().toLowerCase();
+  const salt = String(raw.password_salt ?? raw.salt ?? '').trim();
+  const hash = String(raw.password_hash ?? raw.hash ?? '').trim();
+  if (!username || !salt || !hash) return null;
+
+  const rawAlgo = String(raw.algorithm || '').toLowerCase();
+  const algorithm: StoredAdminCredRow['algorithm'] =
+    rawAlgo.includes('pbkdf2') || hash.length === 64 ? 'PBKDF2-SHA256' : 'scrypt';
+
+  const updatedRaw = raw.updated_at ?? raw.updatedAt;
+  let updatedAt = new Date().toISOString();
+  if (updatedRaw) {
+    const parsedDate = new Date(updatedRaw);
+    if (!Number.isNaN(parsedDate.getTime())) {
+      updatedAt = parsedDate.toISOString();
+    }
+  }
+
+  return {
+    username,
+    salt,
+    hash,
+    algorithm,
+    iterations: raw.iterations ? Number(raw.iterations) : undefined,
+    updatedAt,
+  };
+}
+
+function pickNewestAdminCredential(
+  a: StoredAdminCredRow | null,
+  b: StoredAdminCredRow | null
+): StoredAdminCredRow | null {
+  if (!a) return b;
+  if (!b) return a;
+  const timeA = Date.parse(a.updatedAt) || 0;
+  const timeB = Date.parse(b.updatedAt) || 0;
+  return timeB > timeA ? b : a;
+}
+
 export async function dbGetAdminCredentials(): Promise<{
   credential: StoredAdminCredRow | null;
   driver: StorageDriver;
@@ -1167,28 +1213,41 @@ export async function dbGetAdminCredentials(): Promise<{
   if (pool) {
     try {
       await ensurePgSchema(pool);
-      const res = await pool.query(
-        `SELECT username, password_salt, password_hash, algorithm, iterations, updated_at
-         FROM admin_credentials WHERE id = 'primary' LIMIT 1`
-      );
-      const row = res.rows[0];
-      if (row && row.username && row.password_salt && row.password_hash) {
-        return {
-          credential: {
-            username: String(row.username).trim().toLowerCase(),
-            salt: String(row.password_salt),
-            hash: String(row.password_hash),
-            algorithm: row.algorithm === 'PBKDF2-SHA256' ? 'PBKDF2-SHA256' : 'scrypt',
-            iterations: row.iterations ? Number(row.iterations) : undefined,
-            updatedAt: row.updated_at
-              ? new Date(row.updated_at).toISOString()
-              : new Date().toISOString(),
-          },
-          driver: 'postgres',
-          dbConnected: true,
-        };
+
+      let fromCredentialsTable: StoredAdminCredRow | null = null;
+      let fromSettingsTable: StoredAdminCredRow | null = null;
+
+      try {
+        const res = await pool.query(
+          `SELECT username, password_salt, password_hash, algorithm, iterations, updated_at
+           FROM admin_credentials WHERE id = 'primary' LIMIT 1`
+        );
+        fromCredentialsTable = parseStoredAdminRow(res.rows[0]);
+      } catch (err) {
+        console.warn('[Storage] admin_credentials select warning:', formatServerError(err));
       }
-      return { credential: null, driver: 'postgres', dbConnected: true };
+
+      try {
+        const settingsRes = await pool.query(
+          `SELECT admin_config, updated_at FROM app_settings WHERE id = 'primary' LIMIT 1`
+        );
+        const cfg = settingsRes.rows[0]?.admin_config;
+        if (cfg && typeof cfg === 'object') {
+          fromSettingsTable = parseStoredAdminRow({
+            ...cfg,
+            updatedAt: cfg.updatedAt || settingsRes.rows[0]?.updated_at,
+          });
+        }
+      } catch (err) {
+        console.warn('[Storage] app_settings.admin_config select warning:', formatServerError(err));
+      }
+
+      const resolved = pickNewestAdminCredential(fromCredentialsTable, fromSettingsTable);
+      return {
+        credential: resolved,
+        driver: 'postgres',
+        dbConnected: true,
+      };
     } catch (err) {
       dbWarning = `PostgreSQL indisponível: ${formatServerError(err, 'erro de conexão')}`;
       console.warn('[Storage] Postgres dbGetAdminCredentials fallback:', dbWarning);
@@ -1198,46 +1257,61 @@ export async function dbGetAdminCredentials(): Promise<{
   const sb = getSupabaseServerClient();
   if (sb) {
     try {
+      let fromAdminConfig: StoredAdminCredRow | null = null;
+      let fromAppSettings: StoredAdminCredRow | null = null;
+      let querySucceeded = false;
+
       const { data, error } = await sb
         .from('admin_config')
         .select('username, salt, password_hash, iterations, updated_at')
         .eq('id', 'primary')
         .maybeSingle();
       if (!error) {
-        if (data && data.username && data.salt && data.password_hash) {
-          return {
-            credential: {
-              username: String(data.username).trim().toLowerCase(),
-              salt: String(data.salt),
-              hash: String(data.password_hash),
-              algorithm: String(data.password_hash).length === 64 ? 'PBKDF2-SHA256' : 'scrypt',
-              iterations: data.iterations ? Number(data.iterations) : undefined,
-              updatedAt: data.updated_at ? String(data.updated_at) : new Date().toISOString(),
-            },
-            driver: 'supabase',
-            dbConnected: true,
-          };
-        }
-        return { credential: null, driver: 'supabase', dbConnected: true };
+        querySucceeded = true;
+        fromAdminConfig = parseStoredAdminRow(data);
+      } else {
+        dbWarning =
+          dbWarning ||
+          `Supabase indisponível: ${formatServerError(error, 'tabela admin_config não pronta')}`;
       }
-      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(error, 'tabela admin_config não pronta')}`;
+
+      try {
+        const settingsRes = await sb
+          .from('app_settings')
+          .select('admin_config, updated_at')
+          .eq('id', 'primary')
+          .maybeSingle();
+        if (!settingsRes.error) {
+          querySucceeded = true;
+          const cfg = settingsRes.data?.admin_config;
+          if (cfg && typeof cfg === 'object') {
+            fromAppSettings = parseStoredAdminRow({
+              ...cfg,
+              updatedAt: cfg.updatedAt || settingsRes.data?.updated_at,
+            });
+          }
+        }
+      } catch {
+        // ignore if app_settings doesn't exist in Supabase
+      }
+
+      if (querySucceeded) {
+        return {
+          credential: pickNewestAdminCredential(fromAdminConfig, fromAppSettings),
+          driver: 'supabase',
+          dbConnected: true,
+        };
+      }
     } catch (err) {
       dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(err, 'erro de conexão')}`;
     }
   }
 
   const local = readLocalJson<any>(ADMIN_CRED_FILE, null);
-  if (local && local.username && (local.salt || local.passwordSalt) && (local.hash || local.passwordHash)) {
-    const hash = String(local.hash || local.passwordHash);
+  const parsedLocal = parseStoredAdminRow(local);
+  if (parsedLocal) {
     return {
-      credential: {
-        username: String(local.username).trim().toLowerCase(),
-        salt: String(local.salt || local.passwordSalt),
-        hash,
-        algorithm: hash.length === 64 ? 'PBKDF2-SHA256' : 'scrypt',
-        iterations: local.iterations ? Number(local.iterations) : undefined,
-        updatedAt: String(local.updatedAt || new Date().toISOString()),
-      },
+      credential: parsedLocal,
       driver: process.env.VERCEL ? 'ephemeral' : 'local',
       dbConnected: false,
       dbWarning: dbWarning || NO_EXTERNAL_DB_WARNING,
@@ -1259,30 +1333,64 @@ export async function dbSaveAdminCredentials(
   dbConnected: boolean;
   dbWarning?: string;
 }> {
+  const normalizedCred: StoredAdminCredRow = {
+    ...cred,
+    username: String(cred.username || '').trim().toLowerCase(),
+    updatedAt: cred.updatedAt || new Date().toISOString(),
+  };
+
   let dbWarning: string | undefined;
   const pool = getPgPool();
   if (pool) {
     try {
       await ensurePgSchema(pool);
-      await pool.query(
-        `INSERT INTO admin_credentials (id, username, password_salt, password_hash, algorithm, iterations, updated_at)
-         VALUES ('primary', $1, $2, $3, $4, $5, NOW())
-         ON CONFLICT (id) DO UPDATE SET
-           username = EXCLUDED.username,
-           password_salt = EXCLUDED.password_salt,
-           password_hash = EXCLUDED.password_hash,
-           algorithm = EXCLUDED.algorithm,
-           iterations = EXCLUDED.iterations,
-           updated_at = NOW()`,
-        [
-          cred.username,
-          cred.salt,
-          cred.hash,
-          cred.algorithm,
-          cred.iterations ?? null,
-        ]
-      );
-      return { driver: 'postgres', dbConnected: true };
+
+      let savedInCredentials = false;
+      let savedInSettings = false;
+      let lastPgErr: unknown = null;
+
+      try {
+        await pool.query(
+          `INSERT INTO admin_credentials (id, username, password_salt, password_hash, algorithm, iterations, updated_at)
+           VALUES ('primary', $1, $2, $3, $4, $5, NOW())
+           ON CONFLICT (id) DO UPDATE SET
+             username = EXCLUDED.username,
+             password_salt = EXCLUDED.password_salt,
+             password_hash = EXCLUDED.password_hash,
+             algorithm = EXCLUDED.algorithm,
+             iterations = EXCLUDED.iterations,
+             updated_at = NOW()`,
+          [
+            normalizedCred.username,
+            normalizedCred.salt,
+            normalizedCred.hash,
+            normalizedCred.algorithm,
+            normalizedCred.iterations ?? null,
+          ]
+        );
+        savedInCredentials = true;
+      } catch (err) {
+        lastPgErr = err;
+      }
+
+      try {
+        await pool.query(
+          `INSERT INTO app_settings (id, admin_config, updated_at)
+           VALUES ('primary', $1::jsonb, NOW())
+           ON CONFLICT (id) DO UPDATE SET
+             admin_config = EXCLUDED.admin_config,
+             updated_at = NOW()`,
+          [JSON.stringify(normalizedCred)]
+        );
+        savedInSettings = true;
+      } catch (err) {
+        lastPgErr = lastPgErr || err;
+      }
+
+      if (savedInCredentials || savedInSettings) {
+        return { driver: 'postgres', dbConnected: true };
+      }
+      throw lastPgErr || new Error('Falha ao gravar credenciais no PostgreSQL.');
     } catch (err) {
       dbWarning = `PostgreSQL indisponível: ${formatServerError(err, 'erro ao salvar')}`;
       console.warn('[Storage] Postgres dbSaveAdminCredentials fallback:', dbWarning);
@@ -1292,30 +1400,48 @@ export async function dbSaveAdminCredentials(
   const sb = getSupabaseServerClient();
   if (sb) {
     try {
+      let savedSb = false;
+      let lastSbErr: unknown = null;
+
       const { error } = await sb.from('admin_config').upsert([
         {
           id: 'primary',
-          username: cred.username,
-          salt: cred.salt,
-          password_hash: cred.hash,
-          iterations: cred.iterations ?? 100000,
-          updated_at: cred.updatedAt,
+          username: normalizedCred.username,
+          salt: normalizedCred.salt,
+          password_hash: normalizedCred.hash,
+          iterations: normalizedCred.iterations ?? 100000,
+          updated_at: normalizedCred.updatedAt,
         },
       ]);
-      if (!error) return { driver: 'supabase', dbConnected: true };
-      dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(error, 'erro ao salvar')}`;
+      if (!error) {
+        savedSb = true;
+      } else {
+        lastSbErr = error;
+      }
+
+      try {
+        const settingsRes = await sb.from('app_settings').upsert([
+          {
+            id: 'primary',
+            admin_config: normalizedCred,
+            updated_at: normalizedCred.updatedAt,
+          },
+        ]);
+        if (!settingsRes.error) savedSb = true;
+      } catch {
+        // ignore if app_settings does not have admin_config in Supabase
+      }
+
+      if (savedSb) return { driver: 'supabase', dbConnected: true };
+      dbWarning =
+        dbWarning ||
+        `Supabase indisponível: ${formatServerError(lastSbErr, 'erro ao salvar')}`;
     } catch (err) {
       dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(err, 'erro de conexão')}`;
     }
   }
 
-  writeLocalJson(ADMIN_CRED_FILE, {
-    username: cred.username,
-    salt: cred.salt,
-    hash: cred.hash,
-    algorithm: cred.algorithm,
-    updatedAt: cred.updatedAt,
-  });
+  writeLocalJson(ADMIN_CRED_FILE, normalizedCred);
   return {
     driver: process.env.VERCEL ? 'ephemeral' : 'local',
     dbConnected: false,

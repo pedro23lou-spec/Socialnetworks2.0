@@ -453,8 +453,22 @@ export async function saveAdminCredentials(params: {
       }
       serverSaved = true;
       serverDriver = parsed.data.storageDriver;
+    } else if (hasInMemoryServerToken() || !parsed.ok) {
+      return {
+        success: false,
+        error: formatError(
+          parsed.errorMessage,
+          'O servidor retornou uma resposta inválida ao salvar as credenciais no banco.'
+        ),
+      };
     }
-  } catch {
+  } catch (err: unknown) {
+    if (hasInMemoryServerToken()) {
+      return {
+        success: false,
+        error: formatError(err, 'Falha de comunicação ao salvar as credenciais no servidor.'),
+      };
+    }
     // Offline fallback — continue saving hashed credentials locally & to Supabase
   }
 

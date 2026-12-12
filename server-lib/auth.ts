@@ -41,8 +41,6 @@ function getSessionSigningSecret(): string {
     process.env.VERCEL_PROJECT_ID,
     process.env.VERCEL_ORG_ID,
     process.env.VERCEL_PROJECT_PRODUCTION_URL,
-    process.env.VERCEL_GIT_COMMIT_SHA,
-    process.env.VERCEL_URL,
   ]
     .map((v) => String(v || '').trim())
     .filter(Boolean)

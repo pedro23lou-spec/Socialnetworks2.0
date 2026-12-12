@@ -7,7 +7,11 @@ import {
   normalizeAdminUsername,
   validateNewAdminCredentials,
 } from '../../server-lib/auth.js';
-import { dbGetAdminCredentials, dbSaveAdminCredentials } from '../../server-lib/db.js';
+import {
+  dbGetAdminCredentials,
+  dbSaveAdminCredentials,
+  getActiveStorageDriver,
+} from '../../server-lib/db.js';
 import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../../server-lib/http.js';
 
 export default async function handler(req: ServerlessReq, res: ServerlessRes) {
@@ -93,6 +97,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
 
       const { salt, hash } = hashPasswordScrypt(newPassword);
       const updatedAt = new Date().toISOString();
+      const expectedDriver = getActiveStorageDriver();
 
       const { driver, dbConnected, dbWarning } = await dbSaveAdminCredentials({
         username: newUsername,
@@ -101,6 +106,15 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         algorithm: 'scrypt',
         updatedAt,
       });
+
+      if ((expectedDriver === 'postgres' || expectedDriver === 'supabase') && !dbConnected) {
+        return sendJson(res, 500, {
+          success: false,
+          error:
+            dbWarning ||
+            'Não foi possível gravar a nova senha no banco de dados PostgreSQL/Supabase.',
+        });
+      }
 
       return sendJson(res, 200, {
         success: true,
