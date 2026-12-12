@@ -397,3 +397,27 @@ export function normalizeRapidApiHostInput(rawHost: unknown): string | null {
   }
   return normalized;
 }
+
+/**
+ * Generates a neutral numbered item description for payment gateway requests so
+ * package/social-network keywords are never forwarded outside the store/admin DB.
+ */
+export function buildNeutralInfinitePayDescription(
+  packageId: string,
+  orderId: string,
+  configuredPackages?: Array<{ id: string }>
+): string {
+  const cleanId = String(packageId || '').trim();
+  const pkgIndex =
+    cleanId && Array.isArray(configuredPackages)
+      ? configuredPackages.findIndex((p) => p?.id === cleanId)
+      : -1;
+  if (pkgIndex >= 0) {
+    return `Pacote ${pkgIndex + 1} - Serviço Digital`;
+  }
+  const safeOrderDigits = String(orderId || '')
+    .replace(/[^0-9]/g, '')
+    .slice(0, 12);
+  return safeOrderDigits ? `Pacote Digital #${safeOrderDigits}` : 'Pacote Digital #01';
+}
+

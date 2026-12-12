@@ -1,5 +1,6 @@
 import { dbGetSettings, dbPatchOrder, dbUpsertOrder } from '../../server-lib/db.js';
 import {
+  buildNeutralInfinitePayDescription,
   formatInstagramTargetLink,
   formatServerError,
   headerValue,
@@ -307,6 +308,12 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
     );
     const effectiveApiKey = envApiKey || dbApiKey || reqApiKey;
 
+    const neutralInfinitePayDescription = buildNeutralInfinitePayDescription(
+      cleanPackageId,
+      orderId,
+      settings.packages
+    );
+
     const fullPayload: Record<string, unknown> = {
       handle: cleanHandle,
       order_nsu: orderId,
@@ -316,15 +323,14 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         {
           quantity: 1,
           price: parsedAmount.amountCents,
-          description: cleanPackageName,
+          description: neutralInfinitePayDescription,
         },
       ],
       metadata: {
         order_id: orderId,
         service_id: cleanServiceId,
         package_id: cleanPackageId,
-        package_name: cleanPackageName,
-        target: cleanTarget,
+        package_name: neutralInfinitePayDescription,
         whatsapp: cleanPhoneDigits,
         quantity: cleanQuantity,
         ...(initialFollowers !== undefined ? { initial_followers: initialFollowers } : {}),
@@ -340,7 +346,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         {
           quantity: 1,
           price: parsedAmount.amountCents,
-          description: cleanPackageName,
+          description: neutralInfinitePayDescription,
         },
       ],
     };
