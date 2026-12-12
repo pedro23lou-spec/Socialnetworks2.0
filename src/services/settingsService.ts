@@ -1,4 +1,4 @@
-import { InfinitePayConfig, SmmConfig, WhatsAppConfig } from '../types';
+import { InfinitePayConfig, PackageCategory, PackageItem, SmmConfig, WhatsAppConfig } from '../types';
 import { formatError, safeDisplayText } from '../utils/formatError';
 import { safeParseJsonResponse } from '../utils/safeFetchJson';
 import { getAdminAuthHeaders } from './adminTokenStore';
@@ -16,7 +16,67 @@ export interface FullServerSettings {
   smm: SmmConfig;
   infinitepay: InfinitePayConfig;
   whatsapp: WhatsAppConfig;
+  packages?: PackageItem[];
   updatedAt?: string;
+}
+
+export function sanitizeServerPackageItems(raw: unknown): PackageItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const cleaned: PackageItem[] = [];
+
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const id = typeof (item as any).id === 'string' && (item as any).id.trim() ? (item as any).id.trim() : '';
+    const name =
+      typeof (item as any).name === 'string' && (item as any).name.trim() ? (item as any).name.trim() : '';
+    const quantity = Math.round(Number((item as any).quantity));
+    const price = Number((item as any).price);
+
+    if (!id || seen.has(id) || !name) continue;
+    if (!Number.isFinite(quantity) || quantity <= 0) continue;
+    if (!Number.isFinite(price) || price <= 0) continue;
+
+    seen.add(id);
+    const category: PackageCategory =
+      (item as any).category === 'curtidas' || (item as any).category === 'views'
+        ? (item as any).category
+        : 'seguidores';
+    const origPrice = Number((item as any).originalPrice);
+    const rawServiceId = (item as any).serviceId;
+
+    cleaned.push({
+      id,
+      category,
+      name,
+      quantity,
+      price: Number(price.toFixed(2)),
+      originalPrice:
+        Number.isFinite(origPrice) && origPrice > 0 ? Number(origPrice.toFixed(2)) : undefined,
+      highlightTag:
+        typeof (item as any).highlightTag === 'string' && (item as any).highlightTag.trim()
+          ? (item as any).highlightTag.trim()
+          : undefined,
+      deliveryTime:
+        typeof (item as any).deliveryTime === 'string' && (item as any).deliveryTime.trim()
+          ? (item as any).deliveryTime.trim()
+          : '5 a 15 minutos',
+      serviceId:
+        rawServiceId !== undefined && rawServiceId !== null && String(rawServiceId).trim()
+          ? String(rawServiceId).trim()
+          : undefined,
+      features: Array.isArray((item as any).features)
+        ? (item as any).features.filter((f: unknown): f is string => typeof f === 'string' && f.trim().length > 0)
+        : [],
+      active: (item as any).active !== false,
+      createdAt:
+        typeof (item as any).createdAt === 'number' && Number.isFinite((item as any).createdAt)
+          ? (item as any).createdAt
+          : Date.now(),
+    });
+  }
+
+  return cleaned.length > 0 ? cleaned : undefined;
 }
 
 function sanitizeServerSettings(raw: any): FullServerSettings | undefined {
@@ -60,6 +120,7 @@ function sanitizeServerSettings(raw: any): FullServerSettings | undefined {
         safeDisplayText(waRaw.message, DEFAULT_WHATSAPP_CONFIG.message).trim() ||
         DEFAULT_WHATSAPP_CONFIG.message,
     },
+    packages: sanitizeServerPackageItems(raw.packages),
     updatedAt: raw.updatedAt ? safeDisplayText(raw.updatedAt, '') : undefined,
   };
 }
@@ -101,6 +162,7 @@ export async function fetchPublicStoreSettings(): Promise<{
   whatsapp: WhatsAppConfig;
   infinitepayHandle?: string;
   merchantName?: string;
+  packages?: PackageItem[];
   storageDriver?: BackendStorageDriver;
   dbConnected?: boolean;
   dbWarning?: string;
@@ -130,6 +192,7 @@ export async function fetchPublicStoreSettings(): Promise<{
       merchantName: parsed.data.infinitepay?.merchantName
         ? safeDisplayText(parsed.data.infinitepay.merchantName, '') || undefined
         : undefined,
+      packages: sanitizeServerPackageItems(parsed.data.packages),
       storageDriver: parsed.data.storageDriver,
       dbConnected:
         typeof parsed.data.dbConnected === 'boolean' ? parsed.data.dbConnected : undefined,
@@ -209,6 +272,7 @@ export async function saveAdminSettingsToServer(patch: {
   smm?: Partial<SmmConfig>;
   infinitepay?: Partial<InfinitePayConfig>;
   whatsapp?: Partial<WhatsAppConfig>;
+  packages?: PackageItem[];
 }): Promise<{
   success: boolean;
   requiresReauth?: boolean;
@@ -276,4 +340,11 @@ export async function saveAdminSettingsToServer(patch: {
       error: `Erro de conexão ao salvar configurações: ${formatError(err, 'falha de rede')}`,
     };
   }
+}
+
+/**
+ * Persists the storefront package catalog to the backend PostgreSQL/Supabase database.
+ */
+export async function saveAdminPackagesToServer(packages: PackageItem[]) {
+  return saveAdminSettingsToServer({ packages });
 }

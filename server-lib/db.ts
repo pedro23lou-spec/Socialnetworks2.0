@@ -70,6 +70,21 @@ export interface OrderRecord {
   updated_at?: string;
 }
 
+export interface PersistedPackageItem {
+  id: string;
+  category: 'seguidores' | 'curtidas' | 'views';
+  name: string;
+  quantity: number;
+  price: number;
+  originalPrice?: number;
+  highlightTag?: string;
+  deliveryTime: string;
+  features: string[];
+  serviceId?: string;
+  active: boolean;
+  createdAt: number;
+}
+
 export interface PersistedSettings {
   smm: {
     apiUrl: string;
@@ -96,6 +111,7 @@ export interface PersistedSettings {
     number: string;
     message: string;
   };
+  packages?: PersistedPackageItem[];
   updatedAt: string;
 }
 
@@ -452,12 +468,17 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
           whatsapp_number VARCHAR(24) NOT NULL DEFAULT '5541991945636',
           whatsapp_message TEXT NOT NULL DEFAULT 'Olá! Vim pelo site Social Networks e preciso de suporte.',
           admin_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+          packages_config JSONB DEFAULT NULL,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
       `);
       await pool.query(`
         ALTER TABLE app_settings
         ADD COLUMN IF NOT EXISTS admin_config JSONB NOT NULL DEFAULT '{}'::jsonb;
+      `);
+      await pool.query(`
+        ALTER TABLE app_settings
+        ADD COLUMN IF NOT EXISTS packages_config JSONB DEFAULT NULL;
       `);
       await pool.query(`
         CREATE TABLE IF NOT EXISTS admin_credentials (
@@ -888,11 +909,82 @@ export async function dbPatchOrder(
 // SETTINGS CRUD (Up Mídias, InfinitePay, WhatsApp)
 // ==========================================
 
+export function sanitizePackagesList(raw: unknown): PersistedPackageItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned: PersistedPackageItem[] = [];
+  const seenIds = new Set<string>();
+
+  for (const item of raw.slice(0, 100)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rawId = typeof (item as any).id === 'string' ? (item as any).id.trim().slice(0, 120) : '';
+    const rawName = typeof (item as any).name === 'string' ? (item as any).name.trim().slice(0, 160) : '';
+    const quantity = Math.round(Number((item as any).quantity));
+    const priceNum = Number((item as any).price);
+
+    if (!rawId || seenIds.has(rawId) || !rawName) continue;
+    if (!Number.isFinite(quantity) || quantity <= 0) continue;
+    if (!Number.isFinite(priceNum) || priceNum <= 0) continue;
+
+    seenIds.add(rawId);
+    const category: PersistedPackageItem['category'] =
+      (item as any).category === 'curtidas' || (item as any).category === 'views'
+        ? (item as any).category
+        : 'seguidores';
+
+    const origNum = Number((item as any).originalPrice);
+    const originalPrice =
+      Number.isFinite(origNum) && origNum > 0 ? Number(origNum.toFixed(2)) : undefined;
+
+    const highlightTag =
+      typeof (item as any).highlightTag === 'string' && (item as any).highlightTag.trim()
+        ? (item as any).highlightTag.trim().slice(0, 60)
+        : undefined;
+
+    const deliveryTime =
+      typeof (item as any).deliveryTime === 'string' && (item as any).deliveryTime.trim()
+        ? (item as any).deliveryTime.trim().slice(0, 80)
+        : '5 a 15 minutos';
+
+    const rawServiceId = (item as any).serviceId;
+    const serviceId =
+      rawServiceId !== undefined && rawServiceId !== null && String(rawServiceId).trim()
+        ? String(rawServiceId).trim().slice(0, 32)
+        : undefined;
+
+    const features = Array.isArray((item as any).features)
+      ? (item as any).features
+          .filter((f: unknown): f is string => typeof f === 'string' && f.trim().length > 0)
+          .map((f: string) => f.trim().slice(0, 160))
+          .slice(0, 20)
+      : [];
+
+    const createdAtNum = Number((item as any).createdAt);
+
+    cleaned.push({
+      id: rawId,
+      category,
+      name: rawName,
+      quantity,
+      price: Number(priceNum.toFixed(2)),
+      ...(originalPrice !== undefined ? { originalPrice } : {}),
+      ...(highlightTag ? { highlightTag } : {}),
+      deliveryTime,
+      features,
+      ...(serviceId ? { serviceId } : {}),
+      active: (item as any).active !== false,
+      createdAt: Number.isFinite(createdAtNum) && createdAtNum > 0 ? createdAtNum : Date.now(),
+    });
+  }
+
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function mergeSettings(raw: any): PersistedSettings {
   const defaults = getDefaultSettings();
   const smm = raw?.smm && typeof raw.smm === 'object' ? raw.smm : {};
   const inf = raw?.infinitepay && typeof raw.infinitepay === 'object' ? raw.infinitepay : {};
   const wa = raw?.whatsapp && typeof raw.whatsapp === 'object' ? raw.whatsapp : {};
+  const packages = sanitizePackagesList(raw?.packages ?? raw?.packages_config);
 
   return {
     smm: {
@@ -934,6 +1026,7 @@ function mergeSettings(raw: any): PersistedSettings {
         String(wa.message ?? defaults.whatsapp.message).trim().slice(0, 400) ||
         DEFAULT_WHATSAPP_MESSAGE,
     },
+    ...(packages ? { packages } : {}),
     updatedAt: String(raw?.updatedAt || new Date().toISOString()),
   };
 }
@@ -967,6 +1060,7 @@ export async function dbGetSettings(): Promise<{
               number: row.whatsapp_number,
               message: row.whatsapp_message,
             },
+            packages: row.packages_config,
             updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : undefined,
           }),
           driver: 'postgres',
@@ -1005,6 +1099,7 @@ export async function dbGetSettings(): Promise<{
                 number: data.whatsapp_number,
                 message: data.whatsapp_message,
               },
+              packages: data.packages_config,
               updatedAt: data.updated_at,
             }),
             driver: 'supabase',
@@ -1033,6 +1128,7 @@ export async function dbSaveSettings(
     smm: Partial<PersistedSettings['smm']>;
     infinitepay: Partial<PersistedSettings['infinitepay']>;
     whatsapp: Partial<PersistedSettings['whatsapp']>;
+    packages: PersistedPackageItem[];
   }>
 ): Promise<{
   settings: PersistedSettings;
@@ -1042,6 +1138,8 @@ export async function dbSaveSettings(
 }> {
   const currentRes = await dbGetSettings();
   const current = currentRes.settings;
+  const nextPackages =
+    partial.packages !== undefined ? sanitizePackagesList(partial.packages) : current.packages;
 
   const merged = mergeSettings({
     smm: {
@@ -1069,6 +1167,7 @@ export async function dbSaveSettings(
       ...current.whatsapp,
       ...(partial.whatsapp || {}),
     },
+    ...(nextPackages ? { packages: nextPackages } : {}),
     updatedAt: new Date().toISOString(),
   });
 
@@ -1091,8 +1190,8 @@ export async function dbSaveSettings(
       await pool.query(
         `INSERT INTO app_settings (
            id, smm_api_url, smm_api_key, smm_enabled, smm_balance, smm_currency, smm_last_tested_at,
-           infinitepay_config, whatsapp_number, whatsapp_message, updated_at
-         ) VALUES ('primary', $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, NOW())
+           infinitepay_config, whatsapp_number, whatsapp_message, packages_config, updated_at
+         ) VALUES ('primary', $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10::jsonb, NOW())
          ON CONFLICT (id) DO UPDATE SET
            smm_api_url = EXCLUDED.smm_api_url,
            smm_api_key = EXCLUDED.smm_api_key,
@@ -1103,6 +1202,7 @@ export async function dbSaveSettings(
            infinitepay_config = EXCLUDED.infinitepay_config,
            whatsapp_number = EXCLUDED.whatsapp_number,
            whatsapp_message = EXCLUDED.whatsapp_message,
+           packages_config = COALESCE(EXCLUDED.packages_config, app_settings.packages_config),
            updated_at = NOW()`,
         [
           merged.smm.apiUrl,
@@ -1114,6 +1214,7 @@ export async function dbSaveSettings(
           JSON.stringify(merged.infinitepay),
           merged.whatsapp.number,
           merged.whatsapp.message,
+          merged.packages ? JSON.stringify(merged.packages) : null,
         ]
       );
       return { settings: merged, driver: 'postgres', dbConnected: true };
@@ -1126,22 +1227,35 @@ export async function dbSaveSettings(
   const sb = getSupabaseServerClient();
   if (sb) {
     try {
-      const { error } = await sb.from('app_settings').upsert([
-        {
-          id: 'primary',
-          smm_api_url: merged.smm.apiUrl,
-          smm_api_key: merged.smm.apiKey,
-          smm_enabled: merged.smm.enabled,
-          smm_balance: merged.smm.balance,
-          smm_currency: merged.smm.currency,
-          smm_last_tested_at: merged.smm.lastTestedAt ?? null,
-          infinitepay_config: merged.infinitepay,
-          whatsapp_number: merged.whatsapp.number,
-          whatsapp_message: merged.whatsapp.message,
-          updated_at: merged.updatedAt,
-        },
-      ]);
+      const sbPayload: Record<string, any> = {
+        id: 'primary',
+        smm_api_url: merged.smm.apiUrl,
+        smm_api_key: merged.smm.apiKey,
+        smm_enabled: merged.smm.enabled,
+        smm_balance: merged.smm.balance,
+        smm_currency: merged.smm.currency,
+        smm_last_tested_at: merged.smm.lastTestedAt ?? null,
+        infinitepay_config: merged.infinitepay,
+        whatsapp_number: merged.whatsapp.number,
+        whatsapp_message: merged.whatsapp.message,
+        updated_at: merged.updatedAt,
+      };
+      if (merged.packages) {
+        sbPayload.packages_config = merged.packages;
+      }
+      const { error } = await sb.from('app_settings').upsert([sbPayload]);
       if (!error) return { settings: merged, driver: 'supabase', dbConnected: true };
+
+      if (
+        merged.packages &&
+        partial.packages === undefined &&
+        formatServerError(error, '').toLowerCase().includes('packages_config')
+      ) {
+        const { packages_config: _omit, ...legacyPayload } = sbPayload;
+        const retry = await sb.from('app_settings').upsert([legacyPayload]);
+        if (!retry.error) return { settings: merged, driver: 'supabase', dbConnected: true };
+      }
+
       dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(error, 'erro ao salvar')}`;
     } catch (err) {
       dbWarning = dbWarning || `Supabase indisponível: ${formatServerError(err, 'erro de conexão')}`;

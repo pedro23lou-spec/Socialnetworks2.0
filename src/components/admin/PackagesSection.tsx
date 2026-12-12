@@ -21,10 +21,45 @@ import {
   ShieldCheck,
   ChevronDown,
   ChevronUp,
-  AlertTriangle
+  AlertTriangle,
+  Copy
 } from 'lucide-react';
 import { useToast } from '../Toast';
 import { safeDisplayText } from '../../utils/formatError';
+
+export function generateUniquePackageId(
+  category: PackageCategory,
+  existingPackages: PackageItem[]
+): string {
+  const existingIds = new Set(existingPackages.map((p) => p.id));
+  let candidate = '';
+  do {
+    const randomSuffix = Math.random().toString(36).slice(2, 7);
+    candidate = `pkg-${category}-${Date.now().toString(36)}-${randomSuffix}`;
+  } while (existingIds.has(candidate));
+  return candidate;
+}
+
+export function buildCopiedPackageName(
+  originalName: string,
+  existingPackages: PackageItem[]
+): string {
+  const cleanBase = safeDisplayText(originalName, 'Pacote').trim() || 'Pacote';
+  const existingNames = new Set(
+    existingPackages.map((p) => safeDisplayText(p.name, '').trim().toLowerCase())
+  );
+
+  const firstAttempt = `${cleanBase} (Cópia)`;
+  if (!existingNames.has(firstAttempt.toLowerCase())) {
+    return firstAttempt;
+  }
+
+  let copyIndex = 2;
+  while (existingNames.has(`${cleanBase} (Cópia ${copyIndex})`.toLowerCase())) {
+    copyIndex += 1;
+  }
+  return `${cleanBase} (Cópia ${copyIndex})`;
+}
 
 interface PackagesSectionProps {
   packages: PackageItem[];
@@ -99,13 +134,37 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
     setOriginalPrice(pkg.originalPrice ? pkg.originalPrice.toFixed(2) : '');
     setHighlightTag(pkg.highlightTag || '');
     setDeliveryTime(pkg.deliveryTime || '5 a 15 minutos');
-    setServiceId(pkg.serviceId ? String(pkg.serviceId) : '101');
-    setFeaturesText((pkg.features || []).join('\n'));
+    setServiceId(pkg.serviceId ? String(pkg.serviceId) : '');
+    setFeaturesText([...(Array.isArray(pkg.features) ? pkg.features : [])].join('\n'));
     setIsFormOpen(true);
 
     setTimeout(() => {
       formRef.current?.scrollIntoView({ behavior: 'smooth' });
     }, 50);
+  };
+
+  const handleDuplicatePackage = (pkg: PackageItem) => {
+    const duplicatedPkg: PackageItem = {
+      id: generateUniquePackageId(pkg.category, packages),
+      name: buildCopiedPackageName(pkg.name, packages),
+      category: pkg.category,
+      quantity: Number(pkg.quantity) || 1000,
+      price: Number(pkg.price) || 1,
+      originalPrice:
+        pkg.originalPrice !== undefined && Number(pkg.originalPrice) > 0
+          ? Number(pkg.originalPrice)
+          : undefined,
+      highlightTag: pkg.highlightTag ? String(pkg.highlightTag) : undefined,
+      deliveryTime: pkg.deliveryTime ? String(pkg.deliveryTime) : '5 a 15 minutos',
+      serviceId: pkg.serviceId ? String(pkg.serviceId) : undefined,
+      active: pkg.active !== false,
+      features: Array.isArray(pkg.features) ? [...pkg.features] : [],
+      createdAt: Date.now(),
+    };
+
+    onSavePackage(duplicatedPkg);
+    handleStartEdit(duplicatedPkg);
+    showToast(`Pacote "${duplicatedPkg.name}" duplicado com sucesso!`, 'success');
   };
 
   const handleCancelEdit = () => {
@@ -134,8 +193,10 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       .map((f) => f.trim())
       .filter((f) => f.length > 0);
 
+    const existingPkg = editingId ? packages.find((p) => p.id === editingId) : undefined;
+
     const targetPkg: PackageItem = {
-      id: editingId || `pkg-${category}-${Date.now().toString(36)}`,
+      id: editingId || generateUniquePackageId(category, packages),
       name: name.trim(),
       category,
       quantity: Number(quantity) || 1000,
@@ -144,11 +205,9 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       highlightTag: highlightTag.trim() || undefined,
       deliveryTime: deliveryTime.trim() || '5 a 15 minutos',
       serviceId: serviceId.trim() || undefined,
-      active: true,
+      active: existingPkg ? existingPkg.active !== false : true,
       features: parsedFeatures.length > 0 ? parsedFeatures : ['Entrega Rápida', 'Qualidade Garantida'],
-      createdAt: editingId
-        ? packages.find((p) => p.id === editingId)?.createdAt || Date.now()
-        : Date.now(),
+      createdAt: existingPkg?.createdAt || Date.now(),
     };
 
     onSavePackage(targetPkg);
@@ -643,8 +702,17 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
                   ))}
                 </div>
 
-                {/* Card Bottom: Edit & Delete Buttons */}
-                <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-800/60">
+                {/* Card Bottom: Duplicate, Edit & Delete Buttons */}
+                <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-800/60 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => handleDuplicatePackage(pkg)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-cyan-300 hover:text-white bg-cyan-950/40 hover:bg-cyan-900/60 border border-cyan-800/50 transition-colors cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Duplicar</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => handleStartEdit(pkg)}

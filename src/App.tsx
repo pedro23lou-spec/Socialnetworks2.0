@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { PackageItem, PackageCategory, InfinitePayConfig, WhatsAppConfig } from './types';
 import { DEFAULT_PACKAGES } from './data/defaultPackages';
 import { ToastProvider, useToast } from './components/Toast';
@@ -17,10 +17,11 @@ import { hasInMemoryServerToken, logoutAdminSession } from './services/adminAuth
 import {
   fetchPublicStoreSettings,
   getSavedWhatsAppConfig,
+  saveAdminPackagesToServer,
   saveWhatsAppConfigLocal,
 } from './services/settingsService';
 import { sanitizeInfinitePayHandle, sanitizeInfinitePayKey } from './utils/infinitePayValidator';
-import { safeDisplayText } from './utils/formatError';
+import { formatError, safeDisplayText } from './utils/formatError';
 
 function sanitizeSavedPackages(raw: unknown): PackageItem[] {
   if (!Array.isArray(raw)) return DEFAULT_PACKAGES;
@@ -120,9 +121,12 @@ function MainApp() {
     }
     return DEFAULT_PACKAGES;
   });
+  const packagesRef = useRef<PackageItem[]>(packages);
+  packagesRef.current = packages;
 
   // Save packages to LocalStorage on changes
   useEffect(() => {
+    packagesRef.current = packages;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(packages));
     } catch {
@@ -186,6 +190,11 @@ function MainApp() {
         });
         if (pub.whatsapp && typeof pub.whatsapp === 'object') {
           setWhatsappConfig(pub.whatsapp);
+        }
+        if (Array.isArray(pub.packages) && pub.packages.length > 0) {
+          const hydratedPackages = sanitizeSavedPackages(pub.packages);
+          packagesRef.current = hydratedPackages;
+          setPackages(hydratedPackages);
         }
         if (pub.infinitepayHandle || pub.merchantName) {
           setInfinitePayConfig((prev) => ({
@@ -259,29 +268,61 @@ function MainApp() {
   const [checkoutPackage, setCheckoutPackage] = useState<PackageItem | null>(null);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
 
-  // Package handlers for Admin
-  const handleSavePackage = (newOrUpdatedPkg: PackageItem) => {
-    setPackages((prev) => {
-      const exists = prev.some((p) => p.id === newOrUpdatedPkg.id);
-      if (exists) {
-        return prev.map((p) => (p.id === newOrUpdatedPkg.id ? newOrUpdatedPkg : p));
+  const syncPackagesToBackend = (nextPackages: PackageItem[]) => {
+    if (!hasInMemoryServerToken()) return;
+    void saveAdminPackagesToServer(nextPackages).then((res) => {
+      if (res.requiresReauth) {
+        handleRequireReauth();
+        return;
       }
-      return [newOrUpdatedPkg, ...prev];
+      if (!res.success) {
+        showToast(
+          `Aviso: pacote atualizado localmente, mas houve falha ao persistir no banco: ${formatError(
+            res.error,
+            'erro de conexão'
+          )}`,
+          'error'
+        );
+      }
     });
   };
 
+  const handleSyncPackagesFromServer = (serverPackages: PackageItem[]) => {
+    const hydrated = sanitizeSavedPackages(serverPackages);
+    packagesRef.current = hydrated;
+    setPackages(hydrated);
+  };
+
+  // Package handlers for Admin
+  const handleSavePackage = (newOrUpdatedPkg: PackageItem) => {
+    const prev = packagesRef.current;
+    const exists = prev.some((p) => p.id === newOrUpdatedPkg.id);
+    const next = exists
+      ? prev.map((p) => (p.id === newOrUpdatedPkg.id ? newOrUpdatedPkg : p))
+      : [newOrUpdatedPkg, ...prev];
+    packagesRef.current = next;
+    setPackages(next);
+    syncPackagesToBackend(next);
+  };
+
   const handleDeletePackage = (id: string) => {
-    setPackages((prev) => prev.filter((p) => p.id !== id));
+    const next = packagesRef.current.filter((p) => p.id !== id);
+    packagesRef.current = next;
+    setPackages(next);
+    syncPackagesToBackend(next);
   };
 
   const handleToggleActive = (id: string) => {
-    setPackages((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, active: !p.active } : p))
-    );
+    const next = packagesRef.current.map((p) => (p.id === id ? { ...p, active: !p.active } : p));
+    packagesRef.current = next;
+    setPackages(next);
+    syncPackagesToBackend(next);
   };
 
   const handleResetDefaults = () => {
+    packagesRef.current = DEFAULT_PACKAGES;
     setPackages(DEFAULT_PACKAGES);
+    syncPackagesToBackend(DEFAULT_PACKAGES);
     showToast('Pacotes restaurados para os padrões de Seguidores, Curtidas e Views!', 'info');
   };
 
@@ -365,6 +406,7 @@ function MainApp() {
             onDeletePackage={handleDeletePackage}
             onToggleActive={handleToggleActive}
             onResetDefaults={handleResetDefaults}
+            onSyncPackagesFromServer={handleSyncPackagesFromServer}
             onGoToStore={handleGoToStore}
             onLogout={handleAdminLogout}
             onRequireReauth={handleRequireReauth}

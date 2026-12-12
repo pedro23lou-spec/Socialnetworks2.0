@@ -1,5 +1,5 @@
 import { isRequestAuthenticatedAdmin } from '../server-lib/auth.js';
-import { dbGetSettings, dbSaveSettings } from '../server-lib/db.js';
+import { dbGetSettings, dbSaveSettings, sanitizePackagesList } from '../server-lib/db.js';
 import {
   formatServerError,
   getQueryParam,
@@ -37,6 +37,9 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
             merchantName: settings.infinitepay.merchantName,
             enabled: settings.infinitepay.enabled,
           },
+          ...(Array.isArray(settings.packages) && settings.packages.length > 0
+            ? { packages: settings.packages }
+            : {}),
           storageDriver: driver,
           dbConnected,
           ...(dbWarning ? { dbWarning } : {}),
@@ -159,6 +162,23 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
           waPatch.message = String(body.whatsapp.message || '').trim().slice(0, 400);
         }
         patch.whatsapp = waPatch;
+      }
+
+      if (body.packages !== undefined) {
+        if (!Array.isArray(body.packages) || body.packages.length === 0 || body.packages.length > 100) {
+          return sendJson(res, 400, {
+            success: false,
+            error: 'Lista de pacotes inválida. Informe entre 1 e 100 pacotes válidos.',
+          });
+        }
+        const cleanedPackages = sanitizePackagesList(body.packages);
+        if (!cleanedPackages || cleanedPackages.length === 0) {
+          return sendJson(res, 400, {
+            success: false,
+            error: 'Nenhum pacote válido encontrado para salvar.',
+          });
+        }
+        patch.packages = cleanedPackages;
       }
 
       const { settings, driver, dbConnected, dbWarning } = await dbSaveSettings(patch);

@@ -49,6 +49,7 @@ interface AdminPanelProps {
   onDeletePackage: (id: string) => void;
   onToggleActive: (id: string) => void;
   onResetDefaults: () => void;
+  onSyncPackagesFromServer?: (packages: PackageItem[]) => void;
   onGoToStore: () => void;
   onLogout?: () => void;
   onRequireReauth?: () => void;
@@ -64,6 +65,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onDeletePackage,
   onToggleActive,
   onResetDefaults,
+  onSyncPackagesFromServer,
   onGoToStore,
   onLogout,
   onRequireReauth,
@@ -179,6 +181,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
         if (res.settings.whatsapp && typeof res.settings.whatsapp === 'object') {
           onUpdateWhatsappConfig(res.settings.whatsapp);
+        }
+        if (Array.isArray(res.settings.packages) && res.settings.packages.length > 0) {
+          onSyncPackagesFromServer?.(res.settings.packages);
         }
       } else if (!res.success && res.error) {
         setDataLoadError(
