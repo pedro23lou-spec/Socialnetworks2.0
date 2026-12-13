@@ -174,6 +174,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   ? res.settings!.smm.apiUrl.trim()
                   : prev.apiUrl || 'https://upmidiass.net/api/v2',
               apiKey: typeof res.settings!.smm.apiKey === 'string' ? res.settings!.smm.apiKey : prev.apiKey || '',
+              serviceIdType:
+                res.settings!.smm.serviceIdType === 'provider'
+                  ? 'provider'
+                  : prev.serviceIdType === 'provider' && !res.settings!.smm.serviceIdType
+                  ? 'provider'
+                  : 'internal',
               balance: Number.isFinite(parsedBal) ? parsedBal.toFixed(2) : '0.00',
               currency:
                 typeof res.settings!.smm.currency === 'string' && res.settings!.smm.currency.trim()
@@ -425,10 +431,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const resolvedBumpSvc =
         (targetPkg?.bump?.serviceId ? String(targetPkg.bump.serviceId).trim() : '') ||
         (pedido.bump_service_id ? String(pedido.bump_service_id).trim() : undefined);
+      const resolvedServiceIdType =
+        targetPkg?.serviceIdType ||
+        smmConfig.serviceIdType ||
+        pedido.service_id_type ||
+        'internal';
+      const resolvedBumpServiceIdType =
+        targetPkg?.bump?.serviceIdType || resolvedServiceIdType;
       const res = await sendOrderToSmm({
         apiUrl: smmConfig.apiUrl?.trim() || undefined,
         apiKey: smmConfig.apiKey?.trim() || undefined,
         service: pkgServiceId,
+        service_id_type: resolvedServiceIdType,
+        ...(resolvedBumpSvc ? { bump_service_id_type: resolvedBumpServiceIdType } : {}),
         link: formattedTarget.link,
         quantity: pedido.quantidade,
         localOrderId: pedido.id,
@@ -436,6 +451,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         orderSnapshot: {
           ...pedido,
           service_id: pkgServiceId,
+          service_id_type: resolvedServiceIdType,
           ...(resolvedBumpSvc ? { bump_service_id: resolvedBumpSvc } : {}),
         },
       });

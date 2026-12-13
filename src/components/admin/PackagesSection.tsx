@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { BumpType, PackageItem, PackageCategory } from '../../types';
+import { BumpType, PackageItem, PackageCategory, SmmServiceIdType } from '../../types';
 import {
   Package,
   PlusCircle,
@@ -92,6 +92,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
   const [highlightTag, setHighlightTag] = useState('Mais Vendido');
   const [deliveryTime, setDeliveryTime] = useState('5 a 15 minutos');
   const [serviceId, setServiceId] = useState<string>('101');
+  const [serviceIdType, setServiceIdType] = useState<'' | SmmServiceIdType>('');
   const [minPerPost, setMinPerPost] = useState<number>(50);
   const [bumpEnabled, setBumpEnabled] = useState<boolean>(false);
   const [bumpType, setBumpType] = useState<BumpType>('curtidas');
@@ -129,6 +130,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
     setHighlightTag('Mais Vendido');
     setDeliveryTime('5 a 15 minutos');
     setServiceId('101');
+    setServiceIdType('');
     setMinPerPost(50);
     setBumpEnabled(false);
     setBumpType('curtidas');
@@ -151,6 +153,13 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
     setHighlightTag(pkg.highlightTag || '');
     setDeliveryTime(pkg.deliveryTime || '5 a 15 minutos');
     setServiceId(pkg.serviceId ? String(pkg.serviceId) : '');
+    setServiceIdType(
+      pkg.serviceIdType === 'provider'
+        ? 'provider'
+        : pkg.serviceIdType === 'internal'
+        ? 'internal'
+        : ''
+    );
     setMinPerPost(
       pkg.minPerPost && Number(pkg.minPerPost) > 0
         ? Number(pkg.minPerPost)
@@ -205,6 +214,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       highlightTag: pkg.highlightTag ? String(pkg.highlightTag) : undefined,
       deliveryTime: pkg.deliveryTime ? String(pkg.deliveryTime) : '5 a 15 minutos',
       serviceId: pkg.serviceId ? String(pkg.serviceId) : undefined,
+      ...(pkg.serviceIdType ? { serviceIdType: pkg.serviceIdType } : {}),
       ...(resolvedMin !== undefined ? { minPerPost: resolvedMin } : {}),
       ...(pkg.bump ? { bump: { ...pkg.bump } } : {}),
       sortOrder:
@@ -304,6 +314,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       highlightTag: highlightTag.trim() || undefined,
       deliveryTime: deliveryTime.trim() || '5 a 15 minutos',
       serviceId: serviceId.trim() || undefined,
+      ...(serviceIdType ? { serviceIdType } : {}),
       ...(resolvedMinPerPost !== undefined ? { minPerPost: resolvedMinPerPost } : {}),
       ...(bumpPayload ? { bump: bumpPayload } : {}),
       sortOrder: parsedSortOrder,
@@ -550,19 +561,35 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
               </div>
 
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <label className="block text-xs font-bold text-purple-300 uppercase tracking-wider">
                     ID Serviço Up Mídias (SMM)
                   </label>
-                  <span className="text-[10px] text-slate-400">serviceId API</span>
+                  <span className="text-[10px] text-slate-400">serviceId + tipo</span>
                 </div>
-                <input
-                  type="text"
-                  value={serviceId}
-                  onChange={(e) => setServiceId(e.target.value)}
-                  placeholder="Ex: 101 ou 1042"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-purple-500/40 text-purple-200 text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-400"
-                />
+                <div className="grid grid-cols-5 gap-2">
+                  <input
+                    type="text"
+                    value={serviceId}
+                    onChange={(e) => setServiceId(e.target.value)}
+                    placeholder="Ex: 101 ou 1042"
+                    className="col-span-3 w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-purple-500/40 text-purple-200 text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-400"
+                  />
+                  <select
+                    aria-label="Tipo de ID do serviço na Up Mídias"
+                    value={serviceIdType}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setServiceIdType(val === 'provider' ? 'provider' : val === 'internal' ? 'internal' : '');
+                    }}
+                    className="col-span-2 w-full px-2.5 py-2.5 rounded-xl bg-slate-900 border border-purple-500/40 text-purple-100 text-xs font-mono focus:outline-none focus:border-purple-400"
+                    title="service_id_type enviado para a Up Mídias"
+                  >
+                    <option value="">Padrão global</option>
+                    <option value="internal">internal</option>
+                    <option value="provider">provider</option>
+                  </select>
+                </div>
               </div>
             </div>
 

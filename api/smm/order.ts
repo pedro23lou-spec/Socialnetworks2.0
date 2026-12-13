@@ -4,6 +4,8 @@ import {
   dbGetSettings,
   dbPatchOrder,
   getActiveStorageDriver,
+  normalizeSmmServiceIdType,
+  SmmServiceIdType,
 } from '../../server-lib/db.js';
 import { formatServerError, parseBody, sendJson, ServerlessReq, ServerlessRes } from '../../server-lib/http.js';
 import { dispatchOrderWithBump } from '../../server-lib/smm.js';
@@ -69,14 +71,22 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
 
     const snapshot = body.orderSnapshot && typeof body.orderSnapshot === 'object' ? body.orderSnapshot : {};
     const pkgId = String(existingOrder?.pacote_id ?? snapshot?.pacote_id ?? '').trim();
-    let matchedPkg: { serviceId?: string; bump?: { serviceId?: string } } | undefined;
-    if (pkgId) {
-      try {
-        const { settings } = await dbGetSettings();
+    let matchedPkg:
+      | {
+          serviceId?: string;
+          serviceIdType?: SmmServiceIdType;
+          bump?: { serviceId?: string; serviceIdType?: SmmServiceIdType };
+        }
+      | undefined;
+    let globalServiceIdType: SmmServiceIdType | undefined;
+    try {
+      const { settings } = await dbGetSettings();
+      globalServiceIdType = normalizeSmmServiceIdType(settings.smm?.serviceIdType);
+      if (pkgId) {
         matchedPkg = settings.packages?.find((p) => p.id === pkgId);
-      } catch {
-        // ignore settings lookup failure
       }
+    } catch {
+      // ignore settings lookup failure
     }
 
     const explicitService =
@@ -93,6 +103,20 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       snapshot?.service_id ||
       matchedPkg?.serviceId ||
       (existingOrder?.pacote_categoria === 'seguidores' ? '101' : '102');
+
+    const explicitServiceIdType = normalizeSmmServiceIdType(
+      body.service_id_type ?? body.serviceIdType
+    );
+    const serviceIdType: SmmServiceIdType =
+      explicitServiceIdType ||
+      normalizeSmmServiceIdType(matchedPkg?.serviceIdType) ||
+      (forceResend ? globalServiceIdType : normalizeSmmServiceIdType(existingOrder?.service_id_type)) ||
+      globalServiceIdType ||
+      normalizeSmmServiceIdType(existingOrder?.service_id_type) ||
+      normalizeSmmServiceIdType(snapshot?.service_id_type) ||
+      normalizeSmmServiceIdType(process.env.UPMIDIAS_SERVICE_ID_TYPE) ||
+      'internal';
+
     const link = body.link ?? existingOrder?.cliente_instagram ?? snapshot?.cliente_instagram ?? '';
     const quantity = Number(body.quantity ?? existingOrder?.quantidade ?? snapshot?.quantidade ?? 0);
     const selectedPosts = Array.isArray(body.selected_posts)
@@ -126,8 +150,14 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       snapshot?.bump_service_id ||
       matchedPkg?.bump?.serviceId;
 
+    const bumpServiceIdType: SmmServiceIdType =
+      normalizeSmmServiceIdType(body.bump_service_id_type ?? body.bumpServiceIdType) ||
+      normalizeSmmServiceIdType(matchedPkg?.bump?.serviceIdType) ||
+      serviceIdType;
+
     const dispatch = await dispatchOrderWithBump({
       mainService: service,
+      mainServiceIdType: serviceIdType,
       targetLink: link,
       totalQuantity: quantity,
       selectedPosts,
@@ -135,6 +165,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       bumpEnabled,
       bumpType,
       bumpService,
+      bumpServiceIdType,
       bumpQuantity,
       bumpTargets,
       existingBumpOrderId: existingOrder?.bump_smm_order_id,
@@ -142,6 +173,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       overrides: {
         apiUrl: typeof body.apiUrl === 'string' ? body.apiUrl : undefined,
         apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+        serviceIdType,
       },
     });
 
@@ -152,6 +184,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
           localOrderId,
           {
             service_id: String(service),
+            service_id_type: serviceIdType,
             smm_status: dispatch.smmStatus,
             smm_order_id: dispatch.smmOrderId,
             order_id_fornecedor: dispatch.smmOrderId,
@@ -178,6 +211,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         order: dispatch.smmOrderId,
         smm_order_id: dispatch.smmOrderId,
         bump_smm_order_id: dispatch.bumpSmmOrderId,
+        service_id_type: serviceIdType,
         smm_status: dispatch.smmStatus,
         ...(dispatch.error ? { message: dispatch.error } : {}),
         pedido: updatedOrder,
@@ -193,6 +227,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         localOrderId,
         {
           service_id: String(service),
+          service_id_type: serviceIdType,
           smm_status: 'failed',
           smm_error: dispatch.error || 'Erro retornado pela Up Mídias.',
           smm_response_log: dispatch.raw ? JSON.stringify(dispatch.raw) : undefined,
@@ -205,6 +240,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
     return sendJson(res, dispatch.httpStatus || 400, {
       success: false,
       smm_status: 'failed',
+      service_id_type: serviceIdType,
       smm_error: dispatch.error,
       error: dispatch.error || 'Erro ao registrar pedido na Up Mídias.',
       pedido: failedOrder,

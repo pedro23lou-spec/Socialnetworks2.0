@@ -36,6 +36,15 @@ export type LegacyStatusSmm =
   | 'Erro';
 
 export type StorageDriver = 'postgres' | 'supabase' | 'local' | 'ephemeral';
+export type SmmServiceIdType = 'internal' | 'provider';
+
+export function normalizeSmmServiceIdType(raw: unknown): SmmServiceIdType | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.trim().toLowerCase();
+  if (clean === 'provider') return 'provider';
+  if (clean === 'internal') return 'internal';
+  return undefined;
+}
 
 export interface OrderRecord {
   id: string;
@@ -48,6 +57,7 @@ export interface OrderRecord {
   quantidade: number;
   valor: number;
   service_id?: string;
+  service_id_type?: SmmServiceIdType;
   // Canonical DB fields
   payment_status: CanonicalPaymentStatus;
   smm_status: CanonicalSmmStatus;
@@ -97,6 +107,7 @@ export interface PersistedPackageBump {
   quantity: number;
   price: number;
   serviceId?: string;
+  serviceIdType?: SmmServiceIdType;
 }
 
 export interface PersistedPackageItem {
@@ -110,6 +121,7 @@ export interface PersistedPackageItem {
   deliveryTime: string;
   features: string[];
   serviceId?: string;
+  serviceIdType?: SmmServiceIdType;
   minPerPost?: number;
   bump?: PersistedPackageBump;
   sortOrder?: number;
@@ -121,6 +133,7 @@ export interface PersistedSettings {
   smm: {
     apiUrl: string;
     apiKey: string;
+    serviceIdType: SmmServiceIdType;
     enabled: boolean;
     balance: string;
     currency: string;
@@ -265,6 +278,7 @@ export function normalizeOrderRecord(input: any): OrderRecord {
     serviceIdRaw !== undefined && serviceIdRaw !== null && String(serviceIdRaw).trim() !== ''
       ? String(serviceIdRaw).trim().slice(0, 32)
       : undefined;
+  const serviceIdType = normalizeSmmServiceIdType(input?.service_id_type ?? input?.serviceIdType);
 
   const sanitizePostSplitArray = (rawArr: unknown) =>
     Array.isArray(rawArr)
@@ -349,6 +363,7 @@ export function normalizeOrderRecord(input: any): OrderRecord {
     quantidade: Math.max(0, Math.round(Number(input?.quantidade) || 0)),
     valor: Math.max(0, Number((Number(input?.valor) || 0).toFixed(2))),
     service_id: serviceId,
+    ...(serviceIdType ? { service_id_type: serviceIdType } : {}),
     payment_status: paymentStatus,
     smm_status: smmStatus,
     smm_order_id: smmOrderId,
@@ -393,6 +408,7 @@ export function getDefaultSettings(): PersistedSettings {
     smm: {
       apiUrl: String(process.env.UPMIDIAS_API_URL || DEFAULT_UPMIDIAS_API_URL).trim() || DEFAULT_UPMIDIAS_API_URL,
       apiKey: String(process.env.UPMIDIAS_API_KEY || '').trim(),
+      serviceIdType: normalizeSmmServiceIdType(process.env.UPMIDIAS_SERVICE_ID_TYPE) || 'internal',
       enabled: true,
       balance: '0.00',
       currency: 'BRL',
@@ -687,6 +703,9 @@ function mapDbPackageRow(row: any): PersistedPackageItem | null {
       features: Array.isArray(row.features) ? row.features : [],
       ...(row.service_id ?? row.serviceId
         ? { serviceId: row.service_id ?? row.serviceId }
+        : {}),
+      ...(normalizeSmmServiceIdType(row.service_id_type ?? row.serviceIdType)
+        ? { serviceIdType: normalizeSmmServiceIdType(row.service_id_type ?? row.serviceIdType) }
         : {}),
       ...(minPerPost !== undefined && minPerPost !== null
         ? { minPerPost: Number(minPerPost) }
@@ -1008,12 +1027,24 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
         );
       `);
       await pool.query(`
+        ALTER TABLE orders
+        ADD COLUMN IF NOT EXISTS service_id_type VARCHAR(16) DEFAULT NULL;
+      `);
+      await pool.query(`
+        ALTER TABLE app_settings
+        ADD COLUMN IF NOT EXISTS smm_service_id_type VARCHAR(16) DEFAULT 'internal';
+      `);
+      await pool.query(`
         ALTER TABLE packages
         ADD COLUMN IF NOT EXISTS bump_config JSONB DEFAULT NULL;
       `);
       await pool.query(`
         ALTER TABLE packages
         ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT 100;
+      `);
+      await pool.query(`
+        ALTER TABLE packages
+        ADD COLUMN IF NOT EXISTS service_id_type VARCHAR(16) DEFAULT NULL;
       `);
       await seedPackagesIfEmpty(pool);
       await pool.query(`
@@ -1261,7 +1292,7 @@ export async function dbUpsertOrder(
       await pool.query(
         `INSERT INTO orders (
            id, chave_pedido, cliente_whatsapp, cliente_instagram,
-           pacote_id, pacote_nome, pacote_categoria, quantidade, valor, service_id,
+           pacote_id, pacote_nome, pacote_categoria, quantidade, valor, service_id, service_id_type,
            payment_status, smm_status, smm_order_id, smm_order_status,
            smm_start_count, smm_remains, smm_last_checked, smm_error, smm_response_log,
            pix_end_to_end_id, checkout_id, transaction_id, checkout_url, selected_posts,
@@ -1269,12 +1300,12 @@ export async function dbUpsertOrder(
            bump_service_id, bump_targets, bump_smm_order_id, data_hora, updated_at
          ) VALUES (
            $1, $2, $3, $4,
-           $5, $6, $7, $8, $9, $10,
-           $11, $12, $13, $14,
-           $15, $16, $17, $18, $19,
-           $20, $21, $22, $23, $24::jsonb,
-           $25, $26, $27, $28, $29,
-           $30, $31::jsonb, $32, $33, NOW()
+           $5, $6, $7, $8, $9, $10, $11,
+           $12, $13, $14, $15,
+           $16, $17, $18, $19, $20,
+           $21, $22, $23, $24, $25::jsonb,
+           $26, $27, $28, $29, $30,
+           $31, $32::jsonb, $33, $34, NOW()
          )
          ON CONFLICT (id) DO UPDATE SET
            chave_pedido = EXCLUDED.chave_pedido,
@@ -1286,6 +1317,7 @@ export async function dbUpsertOrder(
            quantidade = EXCLUDED.quantidade,
            valor = EXCLUDED.valor,
            service_id = COALESCE(EXCLUDED.service_id, orders.service_id),
+           service_id_type = COALESCE(EXCLUDED.service_id_type, orders.service_id_type),
            payment_status = CASE
              WHEN orders.payment_status = 'approved' THEN 'approved'
              ELSE EXCLUDED.payment_status
@@ -1323,6 +1355,7 @@ export async function dbUpsertOrder(
           merged.quantidade,
           merged.valor,
           merged.service_id ?? null,
+          merged.service_id_type ?? null,
           merged.payment_status,
           merged.smm_status,
           merged.smm_order_id ?? null,
@@ -1544,6 +1577,9 @@ export function sanitizePackagesList(raw: unknown): PersistedPackageItem[] | und
       rawServiceId !== undefined && rawServiceId !== null && String(rawServiceId).trim()
         ? String(rawServiceId).trim().slice(0, 32)
         : undefined;
+    const serviceIdType = normalizeSmmServiceIdType(
+      (item as any).serviceIdType ?? (item as any).service_id_type
+    );
 
     const features = Array.isArray((item as any).features)
       ? (item as any).features
@@ -1574,6 +1610,9 @@ export function sanitizePackagesList(raw: unknown): PersistedPackageItem[] | und
         bumpServiceRaw !== undefined && bumpServiceRaw !== null && String(bumpServiceRaw).trim()
           ? String(bumpServiceRaw).trim().slice(0, 32)
           : undefined;
+      const bumpServiceIdType = normalizeSmmServiceIdType(
+        rawBump.serviceIdType ?? rawBump.service_id_type
+      );
       if (
         Number.isFinite(bumpQty) &&
         bumpQty > 0 &&
@@ -1588,6 +1627,7 @@ export function sanitizePackagesList(raw: unknown): PersistedPackageItem[] | und
           quantity: bumpQty,
           price: Number(bumpPriceNum.toFixed(2)),
           ...(bumpServiceId ? { serviceId: bumpServiceId } : {}),
+          ...(bumpServiceIdType ? { serviceIdType: bumpServiceIdType } : {}),
         };
       }
     }
@@ -1613,6 +1653,7 @@ export function sanitizePackagesList(raw: unknown): PersistedPackageItem[] | und
       deliveryTime,
       features,
       ...(serviceId ? { serviceId } : {}),
+      ...(serviceIdType ? { serviceIdType } : {}),
       ...(minPerPost !== undefined ? { minPerPost } : {}),
       ...(bump ? { bump } : {}),
       sortOrder,
@@ -1659,6 +1700,7 @@ function mergeSettings(raw: any): PersistedSettings {
         typeof smm.apiKey === 'string' && smm.apiKey.trim().length > 0
           ? smm.apiKey.trim()
           : defaults.smm.apiKey,
+      serviceIdType: normalizeSmmServiceIdType(smm.serviceIdType) || defaults.smm.serviceIdType,
       enabled: smm.enabled !== undefined ? Boolean(smm.enabled) : defaults.smm.enabled,
       balance: String(smm.balance ?? defaults.smm.balance),
       currency: String(smm.currency || defaults.smm.currency || 'BRL').slice(0, 12),
@@ -1738,6 +1780,9 @@ export async function dbGetSettings(): Promise<{
             smm: {
               apiUrl: row.smm_api_url,
               apiKey: row.smm_api_key,
+              serviceIdType:
+                normalizeSmmServiceIdType(row.smm_service_id_type) ||
+                normalizeSmmServiceIdType(row.admin_config?.smmServiceIdType),
               enabled: row.smm_enabled,
               balance: row.smm_balance,
               currency: row.smm_currency,
@@ -1785,6 +1830,9 @@ export async function dbGetSettings(): Promise<{
               smm: {
                 apiUrl: data.smm_api_url,
                 apiKey: data.smm_api_key,
+                serviceIdType:
+                  normalizeSmmServiceIdType(data.smm_service_id_type) ||
+                  normalizeSmmServiceIdType(data.admin_config?.smmServiceIdType),
                 enabled: data.smm_enabled,
                 balance: data.smm_balance,
                 currency: data.smm_currency,
@@ -1908,12 +1956,13 @@ export async function dbSaveSettings(
       await ensurePgSchema(pool);
       await pool.query(
         `INSERT INTO app_settings (
-           id, smm_api_url, smm_api_key, smm_enabled, smm_balance, smm_currency, smm_last_tested_at,
+           id, smm_api_url, smm_api_key, smm_service_id_type, smm_enabled, smm_balance, smm_currency, smm_last_tested_at,
            infinitepay_config, whatsapp_number, whatsapp_message, instagram_check_config, packages_config, updated_at
-         ) VALUES ('primary', $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10::jsonb, $11::jsonb, NOW())
+         ) VALUES ('primary', $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11::jsonb, $12::jsonb, NOW())
          ON CONFLICT (id) DO UPDATE SET
            smm_api_url = EXCLUDED.smm_api_url,
            smm_api_key = EXCLUDED.smm_api_key,
+           smm_service_id_type = EXCLUDED.smm_service_id_type,
            smm_enabled = EXCLUDED.smm_enabled,
            smm_balance = EXCLUDED.smm_balance,
            smm_currency = EXCLUDED.smm_currency,
@@ -1927,6 +1976,7 @@ export async function dbSaveSettings(
         [
           merged.smm.apiUrl,
           merged.smm.apiKey,
+          merged.smm.serviceIdType,
           merged.smm.enabled,
           merged.smm.balance,
           merged.smm.currency,
@@ -1948,8 +1998,8 @@ export async function dbSaveSettings(
           await pool.query(
             `INSERT INTO packages (
                id, category, name, quantity, price, original_price, highlight_tag,
-               delivery_time, features, service_id, min_per_post, bump_config, active, created_at, sort_order, updated_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12::jsonb, $13, $14, $15, NOW())
+               delivery_time, features, service_id, service_id_type, min_per_post, bump_config, active, created_at, sort_order, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb, $14, $15, $16, NOW())
              ON CONFLICT (id) DO UPDATE SET
                category = EXCLUDED.category,
                name = EXCLUDED.name,
@@ -1960,6 +2010,7 @@ export async function dbSaveSettings(
                delivery_time = EXCLUDED.delivery_time,
                features = EXCLUDED.features,
                service_id = EXCLUDED.service_id,
+               service_id_type = EXCLUDED.service_id_type,
                min_per_post = EXCLUDED.min_per_post,
                bump_config = EXCLUDED.bump_config,
                active = EXCLUDED.active,
@@ -1976,6 +2027,7 @@ export async function dbSaveSettings(
               pkg.deliveryTime,
               JSON.stringify(pkg.features || []),
               pkg.serviceId ?? null,
+              pkg.serviceIdType ?? null,
               pkg.minPerPost ?? null,
               pkg.bump ? JSON.stringify(pkg.bump) : null,
               pkg.active !== false,
@@ -2010,6 +2062,10 @@ export async function dbSaveSettings(
         whatsapp_number: merged.whatsapp.number,
         whatsapp_message: merged.whatsapp.message,
         instagram_check_config: merged.instagramCheck,
+        admin_config: {
+          instagramCheck: merged.instagramCheck,
+          smmServiceIdType: merged.smm.serviceIdType,
+        },
         updated_at: merged.updatedAt,
       };
       if (merged.packages) {
@@ -2025,7 +2081,10 @@ export async function dbSaveSettings(
         const retry = await sb.from('app_settings').upsert([
           {
             ...legacyPayload,
-            admin_config: { instagramCheck: merged.instagramCheck },
+            admin_config: {
+              instagramCheck: merged.instagramCheck,
+              smmServiceIdType: merged.smm.serviceIdType,
+            },
           },
         ]);
         if (!retry.error) return { settings: merged, driver: 'supabase', dbConnected: true };

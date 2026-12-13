@@ -1,4 +1,4 @@
-import { Pedido, SmmConfig } from '../types';
+import { Pedido, SmmConfig, SmmServiceIdType } from '../types';
 import { formatError, safeDisplayText } from '../utils/formatError';
 import { safeParseJsonResponse } from '../utils/safeFetchJson';
 import { getAdminAuthHeaders } from './adminTokenStore';
@@ -8,6 +8,7 @@ export const SMM_CONFIG_KEY = 'social_networks_smm_config_v1';
 export const DEFAULT_SMM_CONFIG: SmmConfig = {
   apiUrl: 'https://upmidiass.net/api/v2',
   apiKey: '',
+  serviceIdType: 'internal',
   enabled: true,
   balance: '0.00',
   currency: 'BRL',
@@ -28,6 +29,7 @@ export function getSavedSmmConfig(): SmmConfig {
               ? parsed.apiUrl.trim()
               : DEFAULT_SMM_CONFIG.apiUrl,
           apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+          serviceIdType: parsed.serviceIdType === 'provider' ? 'provider' : 'internal',
           enabled: parsed.enabled !== false,
           balance: Number.isFinite(balanceNum) ? balanceNum.toFixed(2) : '0.00',
           currency:
@@ -121,6 +123,8 @@ export async function sendOrderToSmm(params: {
   apiUrl?: string;
   apiKey?: string;
   service: string | number;
+  service_id_type?: SmmServiceIdType;
+  bump_service_id_type?: SmmServiceIdType;
   link: string;
   quantity: number;
   localOrderId?: string;

@@ -3,6 +3,7 @@ import {
   InfinitePayConfig,
   InstagramCheckConfig,
   SmmConfig,
+  SmmServiceIdType,
   SupabaseConfig,
   WhatsAppConfig,
 } from '../../types';
@@ -106,6 +107,9 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   // ==========================================
   const [smmUrl, setSmmUrl] = useState(smmConfig.apiUrl || 'https://upmidiass.net/api/v2');
   const [smmKey, setSmmKey] = useState(smmConfig.apiKey || '');
+  const [smmServiceIdType, setSmmServiceIdType] = useState<SmmServiceIdType>(
+    smmConfig.serviceIdType === 'provider' ? 'provider' : 'internal'
+  );
   const [smmEnabled, setSmmEnabled] = useState(smmConfig.enabled !== false);
   const [showSmmKey, setShowSmmKey] = useState(false);
   const [isTestingSmm, setIsTestingSmm] = useState(false);
@@ -118,6 +122,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   useEffect(() => {
     setSmmUrl(smmConfig.apiUrl || 'https://upmidiass.net/api/v2');
     setSmmKey(smmConfig.apiKey || '');
+    setSmmServiceIdType(smmConfig.serviceIdType === 'provider' ? 'provider' : 'internal');
     setSmmEnabled(smmConfig.enabled !== false);
     if (smmConfig.balance !== undefined) setSmmBalanceDisplay(smmConfig.balance || '0.00');
     if (smmConfig.currency) setSmmCurrencyDisplay(smmConfig.currency);
@@ -167,6 +172,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
         ...smmConfig,
         apiUrl: smmUrl.trim() || 'https://upmidiass.net/api/v2',
         apiKey: smmKey.trim(),
+        serviceIdType: smmServiceIdType,
         enabled: smmEnabled,
         balance: smmBalanceDisplay,
         currency: smmCurrencyDisplay,
@@ -781,6 +787,33 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               </div>
               <p className="text-[11px] text-slate-500">
                 Salva de forma persistente no banco de dados. Se deixar em branco, o servidor usa a variável <span className="font-mono text-slate-400">UPMIDIAS_API_KEY</span> configurada na Vercel.
+              </p>
+            </div>
+
+            {/* Tipo de ID do Serviço (service_id_type) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label
+                  htmlFor="smm-service-id-type-select"
+                  className="block text-xs font-bold text-slate-300 uppercase tracking-wider"
+                >
+                  Tipo de ID do Serviço (<span className="font-mono text-purple-300 normal-case">service_id_type</span>)
+                </label>
+                <span className="text-[11px] text-slate-500">Padrão Up Mídias: internal</span>
+              </div>
+              <select
+                id="smm-service-id-type-select"
+                value={smmServiceIdType}
+                onChange={(e) =>
+                  setSmmServiceIdType(e.target.value === 'provider' ? 'provider' : 'internal')
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-purple-500"
+              >
+                <option value="internal">internal — ID da lista de serviços (action=services)</option>
+                <option value="provider">provider — ID numérico do fornecedor original</option>
+              </select>
+              <p className="text-[11px] text-slate-500">
+                Enviado automaticamente no parâmetro <span className="font-mono text-slate-400">service_id_type</span> em todos os pedidos (também pode ser personalizado por pacote).
               </p>
             </div>
 

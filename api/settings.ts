@@ -116,6 +116,16 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
         if (body.smm.apiKey !== undefined) {
           smmPatch.apiKey = String(body.smm.apiKey || '').trim().slice(0, 256);
         }
+        if (body.smm.serviceIdType !== undefined) {
+          const cleanType = String(body.smm.serviceIdType || '').trim().toLowerCase();
+          if (cleanType !== 'internal' && cleanType !== 'provider') {
+            return sendJson(res, 400, {
+              success: false,
+              error: 'Tipo de ID do serviço (service_id_type) inválido. Use "internal" ou "provider".',
+            });
+          }
+          smmPatch.serviceIdType = cleanType;
+        }
         if (body.smm.enabled !== undefined) smmPatch.enabled = Boolean(body.smm.enabled);
         if (body.smm.balance !== undefined) smmPatch.balance = String(body.smm.balance).slice(0, 40);
         if (body.smm.currency !== undefined) {

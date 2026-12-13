@@ -4,6 +4,7 @@ import {
   PackageCategory,
   PackageItem,
   SmmConfig,
+  SmmServiceIdType,
   WhatsAppConfig,
 } from '../types';
 import { formatError, safeDisplayText } from '../utils/formatError';
@@ -79,6 +80,15 @@ export function sanitizeServerPackageItems(raw: unknown): PackageItem[] | undefi
         bumpServiceRaw !== undefined && bumpServiceRaw !== null && String(bumpServiceRaw).trim()
           ? String(bumpServiceRaw).trim().slice(0, 32)
           : undefined;
+      const rawBumpIdType = String(rawBump.serviceIdType ?? rawBump.service_id_type ?? '')
+        .trim()
+        .toLowerCase();
+      const bumpServiceIdType: SmmServiceIdType | undefined =
+        rawBumpIdType === 'provider'
+          ? 'provider'
+          : rawBumpIdType === 'internal'
+          ? 'internal'
+          : undefined;
       if (
         Number.isFinite(bumpQty) &&
         bumpQty > 0 &&
@@ -91,6 +101,7 @@ export function sanitizeServerPackageItems(raw: unknown): PackageItem[] | undefi
           quantity: bumpQty,
           price: Number(bumpPrice.toFixed(2)),
           ...(bumpServiceId ? { serviceId: bumpServiceId } : {}),
+          ...(bumpServiceIdType ? { serviceIdType: bumpServiceIdType } : {}),
         };
       }
     }
@@ -125,6 +136,15 @@ export function sanitizeServerPackageItems(raw: unknown): PackageItem[] | undefi
         rawServiceId !== undefined && rawServiceId !== null && String(rawServiceId).trim()
           ? String(rawServiceId).trim()
           : undefined,
+      ...(String((item as any).serviceIdType ?? (item as any).service_id_type ?? '')
+        .trim()
+        .toLowerCase() === 'provider'
+        ? { serviceIdType: 'provider' as SmmServiceIdType }
+        : String((item as any).serviceIdType ?? (item as any).service_id_type ?? '')
+            .trim()
+            .toLowerCase() === 'internal'
+        ? { serviceIdType: 'internal' as SmmServiceIdType }
+        : {}),
       ...(minPerPost !== undefined ? { minPerPost } : {}),
       ...(bump ? { bump } : {}),
       sortOrder,
@@ -156,6 +176,10 @@ function sanitizeServerSettings(raw: any): FullServerSettings | undefined {
     smm: {
       apiUrl: safeDisplayText(smmRaw.apiUrl, 'https://upmidiass.net/api/v2') || 'https://upmidiass.net/api/v2',
       apiKey: safeDisplayText(smmRaw.apiKey, ''),
+      serviceIdType:
+        String(smmRaw.serviceIdType || '').trim().toLowerCase() === 'provider'
+          ? 'provider'
+          : 'internal',
       enabled: smmRaw.enabled !== false,
       balance: Number.isFinite(balanceNum) ? balanceNum.toFixed(2) : '0.00',
       currency: safeDisplayText(smmRaw.currency, 'BRL') || 'BRL',

@@ -1,5 +1,6 @@
 export type PackageCategory = 'seguidores' | 'curtidas' | 'views';
 export type BumpType = 'curtidas' | 'views';
+export type SmmServiceIdType = 'internal' | 'provider';
 
 export interface PackageBumpConfig {
   enabled: boolean;
@@ -7,6 +8,7 @@ export interface PackageBumpConfig {
   quantity: number;
   price: number;
   serviceId?: string;
+  serviceIdType?: SmmServiceIdType;
 }
 
 export interface PackageItem {
@@ -21,6 +23,7 @@ export interface PackageItem {
   active: boolean; // toggle to show or hide on store
   features: string[];
   serviceId?: string | number; // ID numérico do serviço no fornecedor SMM (ex: 1042)
+  serviceIdType?: SmmServiceIdType; // Tipo de ID na Up Mídias ('internal' | 'provider'), opcional (herda config global)
   minPerPost?: number; // Mínimo por publicação para Curtidas (padrão 50) e Views (padrão 100)
   bump?: PackageBumpConfig; // Oferta extra opcional (Order Bump) de Curtidas ou Views
   sortOrder?: number; // Ordem manual / prioridade na vitrine (menor aparece primeiro)
@@ -51,6 +54,7 @@ export interface InfinitePayConfig {
 export interface SmmConfig {
   apiUrl: string; // URL da API do fornecedor SMM (ex: https://fornecedorsmm.com/api/v2)
   apiKey: string; // Chave API do Provedor SMM
+  serviceIdType?: SmmServiceIdType; // 'internal' (padrão Up Mídias) ou 'provider'
   enabled: boolean;
   balance?: string; // Saldo retornado pelo fornecedor
   currency?: string; // Moeda (BRL / USD)
@@ -115,6 +119,7 @@ export interface Pedido {
   transaction_id?: string; // ID da transação InfinitePay
   checkout_url?: string; // URL do Hosted Checkout InfinitePay
   service_id?: string | number; // ID numérico do serviço no provedor SMM
+  service_id_type?: SmmServiceIdType; // Tipo do ID enviado na API SMM ('internal' | 'provider')
   selected_posts?: SelectedPostSplit[]; // Posts selecionados com divisão de quantidade (Curtidas/Views)
   initial_followers?: number; // Contagem inicial de seguidores no momento da compra
   bump_enabled?: boolean; // Order bump contratado

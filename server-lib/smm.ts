@@ -5,7 +5,9 @@ import {
   dbPatchOrder,
   dbSaveSettings,
   dbUpsertOrder,
+  normalizeSmmServiceIdType,
   OrderRecord,
+  SmmServiceIdType,
   StorageDriver,
   toLegacySmmStatus,
 } from './db.js';
@@ -20,6 +22,7 @@ import {
 export interface SmmOverrides {
   apiUrl?: string;
   apiKey?: string;
+  serviceIdType?: SmmServiceIdType;
   enabled?: boolean;
 }
 
@@ -61,6 +64,7 @@ export function mapProviderStatusToCanonical(rawStatus?: string): CanonicalSmmSt
 export async function resolveSmmCredentials(overrides?: SmmOverrides): Promise<{
   apiUrl: string | null;
   apiKey: string;
+  serviceIdType: SmmServiceIdType;
   enabled: boolean;
 }> {
   const { settings } = await dbGetSettings();
@@ -76,12 +80,19 @@ export async function resolveSmmCredentials(overrides?: SmmOverrides): Promise<{
     String(process.env.UPMIDIAS_API_KEY || '').trim()
   ).slice(0, 256);
 
+  const serviceIdType: SmmServiceIdType =
+    normalizeSmmServiceIdType(overrides?.serviceIdType) ||
+    normalizeSmmServiceIdType(settings.smm.serviceIdType) ||
+    normalizeSmmServiceIdType(process.env.UPMIDIAS_SERVICE_ID_TYPE) ||
+    'internal';
+
   const enabled =
     overrides?.enabled !== undefined ? Boolean(overrides.enabled) : settings.smm.enabled !== false;
 
   return {
     apiUrl: validatePublicHttpsUrl(rawUrl),
     apiKey,
+    serviceIdType,
     enabled,
   };
 }
@@ -230,6 +241,7 @@ export async function fetchUpMidiasBalance(overrides?: SmmOverrides): Promise<{
 
 export async function sendSingleOrderToUpMidias(params: {
   service: string | number;
+  serviceIdType?: SmmServiceIdType;
   link: string;
   quantity: number;
   overrides?: SmmOverrides;
@@ -262,6 +274,8 @@ export async function sendSingleOrderToUpMidias(params: {
   }
 
   const service = String(params.service || '').trim().slice(0, 32);
+  const serviceIdType: SmmServiceIdType =
+    normalizeSmmServiceIdType(params.serviceIdType) || creds.serviceIdType || 'internal';
   const formatted = formatInstagramTargetLink(params.link);
   const targetLink = formatted.link;
   const quantity = Math.round(Number(params.quantity || 0));
@@ -279,6 +293,7 @@ export async function sendSingleOrderToUpMidias(params: {
     key: creds.apiKey,
     action: 'add',
     service,
+    service_id_type: serviceIdType,
     link: targetLink,
     quantity: String(quantity),
   });
@@ -442,6 +457,7 @@ export async function fetchUpMidiasOrderStatus(params: {
 
 export async function dispatchOrderToSmmProvider(params: {
   service: string | number;
+  serviceIdType?: SmmServiceIdType;
   targetLink: string;
   totalQuantity: number;
   selectedPosts?: Array<{ url: string; quantity: number }>;
@@ -469,6 +485,7 @@ export async function dispatchOrderToSmmProvider(params: {
   if (validPosts.length === 0) {
     const single = await sendSingleOrderToUpMidias({
       service: params.service,
+      serviceIdType: params.serviceIdType,
       link: params.targetLink,
       quantity: params.totalQuantity,
       overrides: params.overrides,
@@ -496,6 +513,7 @@ export async function dispatchOrderToSmmProvider(params: {
   for (const post of validPosts) {
     const res = await sendSingleOrderToUpMidias({
       service: params.service,
+      serviceIdType: params.serviceIdType,
       link: post.url,
       quantity: Math.round(Number(post.quantity)),
       overrides: params.overrides,
@@ -561,6 +579,7 @@ function mergeSmmOrderIds(...parts: Array<string | undefined>): string | undefin
 
 export async function dispatchOrderWithBump(params: {
   mainService: string | number;
+  mainServiceIdType?: SmmServiceIdType;
   targetLink: string;
   totalQuantity: number;
   selectedPosts?: Array<{ url: string; quantity: number }>;
@@ -568,6 +587,7 @@ export async function dispatchOrderWithBump(params: {
   bumpEnabled?: boolean;
   bumpType?: 'curtidas' | 'views';
   bumpService?: string | number;
+  bumpServiceIdType?: SmmServiceIdType;
   bumpQuantity?: number;
   bumpTargets?: Array<{ url: string; quantity: number }>;
   existingBumpOrderId?: string;
@@ -601,6 +621,7 @@ export async function dispatchOrderWithBump(params: {
       }
     : await dispatchOrderToSmmProvider({
         service: params.mainService,
+        serviceIdType: params.mainServiceIdType,
         targetLink: params.targetLink,
         totalQuantity: params.totalQuantity,
         selectedPosts: params.selectedPosts,
@@ -643,6 +664,7 @@ export async function dispatchOrderWithBump(params: {
       }
     : await dispatchOrderToSmmProvider({
         service: resolvedBumpService,
+        serviceIdType: params.bumpServiceIdType ?? params.mainServiceIdType,
         targetLink: params.targetLink,
         totalQuantity: Math.round(Number(params.bumpQuantity)),
         selectedPosts: params.bumpTargets,
@@ -731,6 +753,7 @@ export async function approveOrderAndDispatch(params: {
   pixEndToEndId?: string;
   transactionId?: string;
   serviceId?: string | number;
+  serviceIdType?: SmmServiceIdType;
   orderSnapshot?: Partial<OrderRecord>;
   dispatchSmm?: boolean;
   smmOverrides?: SmmOverrides;
@@ -816,24 +839,41 @@ export async function approveOrderAndDispatch(params: {
     };
   }
 
-  // Fallback lookup for bump_service_id from configured package if order snapshot didn't include it
-  let resolvedBumpServiceId = current.bump_service_id || params.orderSnapshot?.bump_service_id;
-  if (current.bump_enabled && !resolvedBumpServiceId) {
+  // Lookup configured package for serviceIdType / bump_service_id fallback
+  let matchedPkg:
+    | { serviceIdType?: SmmServiceIdType; bump?: { serviceId?: string; serviceIdType?: SmmServiceIdType } }
+    | undefined;
+  if (current.pacote_id) {
     try {
       const { settings } = await dbGetSettings();
-      const matchedPkg = settings.packages?.find((p) => p.id === current!.pacote_id);
-      if (matchedPkg?.bump?.serviceId) {
-        resolvedBumpServiceId = matchedPkg.bump.serviceId;
-      }
+      matchedPkg = settings.packages?.find((p) => p.id === current!.pacote_id);
     } catch {
       // ignore fallback error
     }
   }
 
+  const resolvedBumpServiceId =
+    current.bump_service_id ||
+    params.orderSnapshot?.bump_service_id ||
+    matchedPkg?.bump?.serviceId;
+
+  const resolvedMainServiceIdType: SmmServiceIdType =
+    normalizeSmmServiceIdType(params.serviceIdType) ||
+    normalizeSmmServiceIdType(current.service_id_type) ||
+    normalizeSmmServiceIdType(params.orderSnapshot?.service_id_type) ||
+    normalizeSmmServiceIdType(matchedPkg?.serviceIdType) ||
+    creds.serviceIdType ||
+    'internal';
+
+  const resolvedBumpServiceIdType: SmmServiceIdType =
+    normalizeSmmServiceIdType(matchedPkg?.bump?.serviceIdType) ||
+    resolvedMainServiceIdType;
+
   // STEP 3: Dispatch main + optional Order Bump to SMM Provider
   // NEVER rollback payment_status on failure
   const dispatch = await dispatchOrderWithBump({
     mainService: resolvedServiceId,
+    mainServiceIdType: resolvedMainServiceIdType,
     targetLink: current.cliente_instagram,
     totalQuantity: current.quantidade,
     selectedPosts: current.selected_posts,
@@ -841,6 +881,7 @@ export async function approveOrderAndDispatch(params: {
     bumpEnabled: current.bump_enabled,
     bumpType: current.bump_type,
     bumpService: resolvedBumpServiceId,
+    bumpServiceIdType: resolvedBumpServiceIdType,
     bumpQuantity: current.bump_quantity,
     bumpTargets: current.bump_targets,
     existingBumpOrderId: current.bump_smm_order_id,
@@ -850,6 +891,7 @@ export async function approveOrderAndDispatch(params: {
   if (dispatch.success && dispatch.smmOrderId) {
     const sentSave = await dbPatchOrder(current.id, {
       payment_status: 'approved',
+      service_id_type: resolvedMainServiceIdType,
       smm_status: dispatch.smmStatus,
       smm_order_id: dispatch.smmOrderId,
       order_id_fornecedor: dispatch.smmOrderId,
