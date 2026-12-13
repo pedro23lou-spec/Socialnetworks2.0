@@ -1,0 +1,49 @@
+{
+  "smm": {
+    "apiUrl": "https://upmidiass.net/api/v2",
+    "apiKey": "",
+    "enabled": true,
+    "balance": "0.00",
+    "currency": "BRL"
+  },
+  "infinitepay": {
+    "merchantName": "Social Networks",
+    "handle": "socialnetworks",
+    "pixKey": "45.123.456/0001-90",
+    "pixKeyType": "cnpj",
+    "apiKey": "",
+    "webhookSecret": "",
+    "paymentLinkUrl": "",
+    "checkoutMode": "payment_link",
+    "autoVerifyEnabled": true,
+    "autoVerifySeconds": 12,
+    "enabled": true
+  },
+  "whatsapp": {
+    "number": "5541991945636",
+    "message": "Olá! Vim pelo site Social Networks e preciso de suporte."
+  },
+  "instagramCheck": {
+    "enabled": true,
+    "apiHost": "instagram-scraper-api2.p.rapidapi.com",
+    "apiKey": ""
+  },
+  "packages": [
+    {
+      "id": "seg-500",
+      "category": "seguidores",
+      "name": "500 Seguidores Brasileiros",
+      "quantity": 500,
+      "price": 19.9,
+      "deliveryTime": "5 a 15 minutos",
+      "features": [
+        "Perfis Reais"
+      ],
+      "serviceId": "404",
+      "sortOrder": 1,
+      "active": true,
+      "createdAt": 1797120460136
+    }
+  ],
+  "updatedAt": "2026-12-13T00:07:40.144Z"
+}

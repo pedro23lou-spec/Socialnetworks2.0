@@ -852,9 +852,11 @@ export async function approveOrderAndDispatch(params: {
       payment_status: 'approved',
       smm_status: dispatch.smmStatus,
       smm_order_id: dispatch.smmOrderId,
+      order_id_fornecedor: dispatch.smmOrderId,
       ...(dispatch.bumpSmmOrderId ? { bump_smm_order_id: dispatch.bumpSmmOrderId } : {}),
       smm_order_status: dispatch.smmStatus === 'partial' ? 'Partial' : 'In progress',
       smm_error: dispatch.error || '',
+      mensagem_erro: dispatch.error || '',
       smm_response_log: JSON.stringify(dispatch.raw),
     });
     current = sentSave.order || current;

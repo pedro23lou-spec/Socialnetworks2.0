@@ -45,6 +45,7 @@ import { OrdersSection } from './admin/OrdersSection';
 import { SettingsSection, SettingsSubTab } from './admin/SettingsSection';
 import { OrderDetailsModal } from './admin/OrderDetailsModal';
 import { LogoutConfirmModal } from './admin/LogoutConfirmModal';
+import { ResendConfirmModal } from './admin/ResendConfirmModal';
 
 interface AdminPanelProps {
   packages: PackageItem[];
@@ -95,6 +96,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // Selected order for detailed modal
   const [selectedOrderForModal, setSelectedOrderForModal] = useState<Pedido | null>(null);
+
+  // Confirmation modal for manually resending an order that already has a recorded SMM order ID
+  const [resendConfirmOrder, setResendConfirmOrder] = useState<Pedido | null>(null);
 
   // ==========================================
   // ORDERS (PEDIDOS) STATE
@@ -389,13 +393,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // ==========================================
   // ORDER ACTIONS: RE-SEND, STATUS, SIMULATE
   // ==========================================
-  // 1. Re-send order to SMM provider (never alters status_pagamento)
-  const handleResendSmm = async (pedido: Pedido) => {
+  const resolveResendServiceId = (pedido: Pedido): string => {
     const targetPkg = packages.find((p) => p.id === pedido.pacote_id);
-    const pkgServiceId =
-      pedido.service_id ||
-      targetPkg?.serviceId ||
-      (pedido.pacote_categoria === 'seguidores' ? '101' : '102');
+    return (
+      (targetPkg?.serviceId ? String(targetPkg.serviceId).trim() : '') ||
+      (pedido.service_id ? String(pedido.service_id).trim() : '') ||
+      (pedido.pacote_categoria === 'seguidores' ? '101' : '102')
+    );
+  };
+
+  // 1. Re-send order to SMM provider (never alters status_pagamento)
+  const executeResendSmm = async (pedido: Pedido, forceResend: boolean) => {
+    const targetPkg = packages.find((p) => p.id === pedido.pacote_id);
+    const pkgServiceId = resolveResendServiceId(pedido);
 
     const formattedTarget = formatInstagramTarget(pedido.cliente_instagram);
     if (!formattedTarget.link) {
@@ -404,10 +414,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
 
     setIsResendingSmmId(pedido.id);
-    showToast(`Enviando pedido #${pedido.id} para Up Mídias (Serviço #${pkgServiceId})...`, 'info');
+    showToast(
+      forceResend
+        ? `Reenviando pedido #${pedido.id} (Serviço #${pkgServiceId}) para Up Mídias...`
+        : `Enviando pedido #${pedido.id} para Up Mídias (Serviço #${pkgServiceId})...`,
+      'info'
+    );
 
     try {
-      const resolvedBumpSvc = pedido.bump_service_id || targetPkg?.bump?.serviceId;
+      const resolvedBumpSvc =
+        (targetPkg?.bump?.serviceId ? String(targetPkg.bump.serviceId).trim() : '') ||
+        (pedido.bump_service_id ? String(pedido.bump_service_id).trim() : undefined);
       const res = await sendOrderToSmm({
         apiUrl: smmConfig.apiUrl?.trim() || undefined,
         apiKey: smmConfig.apiKey?.trim() || undefined,
@@ -415,6 +432,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         link: formattedTarget.link,
         quantity: pedido.quantidade,
         localOrderId: pedido.id,
+        ...(forceResend ? { force: true, forceResend: true } : {}),
         orderSnapshot: {
           ...pedido,
           service_id: pkgServiceId,
@@ -437,7 +455,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         } else {
           showToast(
             res.message ||
-              `Pedido #${pedido.id} enviado para Up Mídias! Ordem #${res.orderId}`,
+              `Pedido #${pedido.id} ${forceResend ? 'reenviado' : 'enviado'} para Up Mídias! Nova ordem #${res.orderId}`,
             res.message ? 'info' : 'success'
           );
         }
@@ -518,6 +536,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } finally {
       setIsResendingSmmId(null);
     }
+  };
+
+  const handleResendSmm = async (pedido: Pedido) => {
+    const formattedTarget = formatInstagramTarget(pedido.cliente_instagram);
+    if (!formattedTarget.link) {
+      showToast(`Pedido #${pedido.id} sem @usuario ou link válido para envio.`, 'error');
+      return;
+    }
+
+    const existingProviderOrderId = String(
+      pedido.order_id_fornecedor || pedido.smm_order_id || pedido.bump_smm_order_id || ''
+    ).trim();
+
+    if (existingProviderOrderId) {
+      setResendConfirmOrder(pedido);
+      return;
+    }
+
+    await executeResendSmm(pedido, false);
+  };
+
+  const handleConfirmForcedResend = async () => {
+    if (!resendConfirmOrder) return;
+    const targetOrder = resendConfirmOrder;
+    setResendConfirmOrder(null);
+    await executeResendSmm(targetOrder, true);
   };
 
   // 2. Check SMM order status in real time
@@ -924,7 +968,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         isSimulatingPaid={isSimulatingPaidId === selectedOrderForModal?.id}
       />
 
-      {/* 5. Logout Confirmation Modal */}
+      {/* 5. Resend Confirmation Modal */}
+      <ResendConfirmModal
+        order={resendConfirmOrder}
+        targetServiceId={resendConfirmOrder ? resolveResendServiceId(resendConfirmOrder) : undefined}
+        isSubmitting={Boolean(resendConfirmOrder && isResendingSmmId === resendConfirmOrder.id)}
+        onClose={() => setResendConfirmOrder(null)}
+        onConfirm={() => {
+          void handleConfirmForcedResend();
+        }}
+      />
+
+      {/* 6. Logout Confirmation Modal */}
       <LogoutConfirmModal
         isOpen={isLogoutModalOpen}
         onClose={() => setIsLogoutModalOpen(false)}

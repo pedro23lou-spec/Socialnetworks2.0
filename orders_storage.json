@@ -1,0 +1,25 @@
+[
+  {
+    "id": "INF-TEST-RESEND-999",
+    "chave_pedido": "KEY-TEST-999",
+    "cliente_whatsapp": "(11) 99999-9999",
+    "cliente_instagram": "@teste_reenvio",
+    "pacote_id": "seg-500",
+    "pacote_nome": "500 Seguidores Brasileiros",
+    "pacote_categoria": "seguidores",
+    "quantidade": 500,
+    "valor": 19.9,
+    "service_id": "404",
+    "payment_status": "approved",
+    "smm_status": "sent",
+    "smm_order_id": "700103",
+    "status_pagamento": "Aprovado",
+    "status_smm": "Enviado",
+    "order_id_fornecedor": "700103",
+    "smm_order_status": "In progress",
+    "smm_response_log": "{\"order\":700103}",
+    "pix_end_to_end_id": "E3265812017971204349991808",
+    "data_hora": "13/12/2026, 00:07:14",
+    "updated_at": "2026-12-13T00:07:40.143Z"
+  }
+]

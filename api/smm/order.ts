@@ -34,7 +34,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
     const localOrderId = String(body.localOrderId || body.orderId || body.order_id || '')
       .trim()
       .slice(0, 80);
-    const forceResend = body.force === true;
+    const forceResend = body.force === true || body.forceResend === true;
 
     let existingOrder = null;
     if (localOrderId) {
@@ -49,7 +49,8 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
           !(existingOrder?.bump_smm_order_id && String(existingOrder.bump_smm_order_id).trim().length > 0)
       );
 
-      // Prevent accidental duplicate SMM order if main (and bump, when enabled) already exist
+      // Prevent accidental duplicate SMM order if main (and bump, when enabled) already exist,
+      // unless an authenticated admin explicitly confirms a forced resend.
       if (hasMainOrder && !needsBumpRetry && !forceResend) {
         return sendJson(res, 200, {
           success: true,
@@ -67,11 +68,30 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
     }
 
     const snapshot = body.orderSnapshot && typeof body.orderSnapshot === 'object' ? body.orderSnapshot : {};
+    const pkgId = String(existingOrder?.pacote_id ?? snapshot?.pacote_id ?? '').trim();
+    let matchedPkg: { serviceId?: string; bump?: { serviceId?: string } } | undefined;
+    if (pkgId) {
+      try {
+        const { settings } = await dbGetSettings();
+        matchedPkg = settings.packages?.find((p) => p.id === pkgId);
+      } catch {
+        // ignore settings lookup failure
+      }
+    }
+
+    const explicitService =
+      body.service !== undefined && body.service !== null && String(body.service).trim() !== ''
+        ? String(body.service).trim()
+        : body.service_id !== undefined && body.service_id !== null && String(body.service_id).trim() !== ''
+        ? String(body.service_id).trim()
+        : '';
+
     const service =
-      body.service ??
-      body.service_id ??
-      existingOrder?.service_id ??
-      snapshot?.service_id ??
+      explicitService ||
+      (forceResend && matchedPkg?.serviceId ? String(matchedPkg.serviceId).trim() : '') ||
+      existingOrder?.service_id ||
+      snapshot?.service_id ||
+      matchedPkg?.serviceId ||
       (existingOrder?.pacote_categoria === 'seguidores' ? '101' : '102');
     const link = body.link ?? existingOrder?.cliente_instagram ?? snapshot?.cliente_instagram ?? '';
     const quantity = Number(body.quantity ?? existingOrder?.quantidade ?? snapshot?.quantidade ?? 0);
@@ -92,25 +112,19 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
       ? body.bump_targets
       : existingOrder?.bump_targets ?? snapshot?.bump_targets;
 
-    let bumpService =
-      body.bump_service_id ??
-      existingOrder?.bump_service_id ??
-      snapshot?.bump_service_id;
+    const explicitBumpService =
+      body.bump_service_id !== undefined &&
+      body.bump_service_id !== null &&
+      String(body.bump_service_id).trim() !== ''
+        ? String(body.bump_service_id).trim()
+        : '';
 
-    if (bumpEnabled && !bumpService) {
-      const pkgId = String(existingOrder?.pacote_id ?? snapshot?.pacote_id ?? '').trim();
-      if (pkgId) {
-        try {
-          const { settings } = await dbGetSettings();
-          const matchedPkg = settings.packages?.find((p) => p.id === pkgId);
-          if (matchedPkg?.bump?.serviceId) {
-            bumpService = matchedPkg.bump.serviceId;
-          }
-        } catch {
-          // ignore settings lookup failure
-        }
-      }
-    }
+    const bumpService =
+      explicitBumpService ||
+      (forceResend && matchedPkg?.bump?.serviceId ? String(matchedPkg.bump.serviceId).trim() : '') ||
+      existingOrder?.bump_service_id ||
+      snapshot?.bump_service_id ||
+      matchedPkg?.bump?.serviceId;
 
     const dispatch = await dispatchOrderWithBump({
       mainService: service,
@@ -140,10 +154,17 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
             service_id: String(service),
             smm_status: dispatch.smmStatus,
             smm_order_id: dispatch.smmOrderId,
-            ...(dispatch.bumpSmmOrderId ? { bump_smm_order_id: dispatch.bumpSmmOrderId } : {}),
+            order_id_fornecedor: dispatch.smmOrderId,
+            ...(dispatch.bumpSmmOrderId
+              ? { bump_smm_order_id: dispatch.bumpSmmOrderId }
+              : forceResend
+              ? { bump_smm_order_id: '' }
+              : {}),
             ...(bumpService ? { bump_service_id: String(bumpService) } : {}),
             smm_order_status: dispatch.smmStatus === 'partial' ? 'Partial' : 'In progress',
             smm_error: dispatch.error || '',
+            mensagem_erro: dispatch.error || '',
+            ...(forceResend ? { smm_start_count: '', smm_remains: '' } : {}),
             smm_response_log: JSON.stringify(dispatch.raw),
           },
           body.orderSnapshot
@@ -153,6 +174,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
 
       return sendJson(res, 200, {
         success: true,
+        forced: forceResend,
         order: dispatch.smmOrderId,
         smm_order_id: dispatch.smmOrderId,
         bump_smm_order_id: dispatch.bumpSmmOrderId,

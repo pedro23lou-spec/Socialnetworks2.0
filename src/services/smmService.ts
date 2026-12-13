@@ -125,6 +125,8 @@ export async function sendOrderToSmm(params: {
   quantity: number;
   localOrderId?: string;
   orderSnapshot?: Pedido;
+  force?: boolean;
+  forceResend?: boolean;
 }): Promise<{
   success: boolean;
   requiresReauth?: boolean;
